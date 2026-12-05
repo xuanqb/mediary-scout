@@ -346,6 +346,29 @@ describe("formatDailyDigestPushText", () => {
     expect(text).toContain("其余已是最新：迷雾追踪");
   });
 
+  it("groups the digest: 本次有更新 → 暂未找到 → 其余已是最新", () => {
+    const text = formatDailyDigestPushText([
+      scheduledNotification({ titleName: "现在就出发", seasonLabel: "第 4 季", kind: "episodes_restored", newlyObtained: [], realMissing: ["E17"] }),
+      scheduledNotification({ titleName: "罗小黑战记", seasonLabel: "第 1 季", kind: "episodes_restored", newlyObtained: ["E46"], realMissing: [] }),
+      scheduledNotification({ titleName: "诛仙", seasonLabel: "第 1 季", kind: "already_current", newlyObtained: [], realMissing: [] }),
+    ]);
+    const updatedAt = text.indexOf("【本次有更新】");
+    const missingAt = text.indexOf("【暂未找到】");
+    expect(updatedAt).toBeGreaterThanOrEqual(0);
+    expect(updatedAt).toBeLessThan(text.indexOf("罗小黑战记"));
+    expect(text.indexOf("罗小黑战记")).toBeLessThan(missingAt);
+    expect(missingAt).toBeLessThan(text.indexOf("现在就出发"));
+    expect(text.trimEnd().endsWith("其余已是最新：诛仙")).toBe(true);
+  });
+
+  it("keeps a show that both landed and still lacks episodes in 本次有更新", () => {
+    const text = formatDailyDigestPushText([
+      scheduledNotification({ titleName: "灿烂的她", seasonLabel: "第 2 季", kind: "episodes_restored", newlyObtained: ["E10"], realMissing: ["E05"] }),
+    ]);
+    expect(text.indexOf("【本次有更新】")).toBeLessThan(text.indexOf("灿烂的她"));
+    expect(text).not.toContain("【暂未找到】");
+  });
+
   it("reports no updates when nothing changed", () => {
     const text = formatDailyDigestPushText([
       scheduledNotification({ titleName: "迷雾追踪", seasonLabel: "第 1 季", kind: "already_current", newlyObtained: [], realMissing: [] }),
@@ -353,12 +376,13 @@ describe("formatDailyDigestPushText", () => {
     expect(text).toContain("无更新");
   });
 
-  it("renders markdown (bold names, bullet list) so the push isn't a flat blob", () => {
+  it("renders plain text only — the WeCom robot sends msgtype text, markdown would show verbatim", () => {
     const text = formatDailyDigestPushText([
       scheduledNotification({ titleName: "翘楚", seasonLabel: "第 1 季", kind: "episodes_restored", newlyObtained: ["E13"], realMissing: [] }),
     ]);
-    expect(text).toContain("**翘楚 第 1 季**"); // bold name renders on Server酱
-    expect(text).toMatch(/^- /m); // markdown bullet, not a "·" text prefix
+    expect(text).toContain("· 翘楚 第 1 季 — 新增 E13");
+    expect(text).not.toContain("**");
+    expect(text).not.toMatch(/^- /m);
   });
 
   it("appends per-episode size to a changed show's digest line when known", () => {
@@ -381,7 +405,7 @@ describe("formatDailyDigestPushText", () => {
     const text = formatDailyDigestPushText([
       { id: "n_dune", workflowRunId: "run_dune", kind: "movie_init", title: "沙丘", body: "", createdAt: "2026-10-01T22:10:00.000Z", trigger: "scheduled", report },
     ]);
-    expect(text).toContain("- **沙丘** — 已获取入库 · ⚠️ 可能无中文字幕(兜底) · 5.2 GB");
+    expect(text).toContain("· 沙丘 — 已获取入库 · ⚠️ 可能无中文字幕(兜底) · 5.2 GB");
   });
 
   it("a film the patrol still cannot find reads as not found yet", () => {
@@ -389,7 +413,7 @@ describe("formatDailyDigestPushText", () => {
     const text = formatDailyDigestPushText([
       { id: "n_prime", workflowRunId: "run_prime", kind: "no_coverage", title: "黄金时段", body: "", createdAt: "2026-10-01T22:10:00.000Z", trigger: "scheduled", report },
     ]);
-    expect(text).toContain("- **黄金时段** — 暂未找到可用资源 · 将持续尝试");
+    expect(text).toContain("· 黄金时段 — 暂未找到可用资源 · 将持续尝试");
   });
 
   it("a changed show with no episode delta shows its concrete progress line, not a vague 已更新", () => {

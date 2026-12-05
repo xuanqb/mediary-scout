@@ -473,30 +473,58 @@ export function landedSize(report: NotificationReport): { label: string; value: 
 }
 
 /**
+ * Which part of the digest a run belongs to: it gained something this sweep
+ * (搜到了), it searched and still found nothing (没搜到), or it was checked and
+ * needed nothing (已是最新)。分组按结果而不是按时间, so a user reads "今天拿到了
+ * 什么" and "还差什么" as two blocks instead of an interleaved timeline.
+ */
+type DigestTier = "updated" | "missing" | "current";
+
+function digestTier(notification: NotificationEvent): DigestTier {
+  const report = notification.report;
+  if (notification.kind === "already_current" || report === undefined) {
+    return "current";
+  }
+  // 源连不上/转存受阻 is a system fault, never "有更新"; it belongs with 没搜到
+  // so the user sees the actionable block.
+  if (report.status === "no_coverage" || report.status === "failed") {
+    return "missing";
+  }
+  // 这一轮跑完既没新增、又还留着已播缺集 = 搜了但没搜到。A season that closed
+  // part of its gap has newlyObtained and belongs to 本次有更新.
+  if (report.newlyObtained.length === 0 && report.realMissing.length > 0) {
+    return "missing";
+  }
+  return "updated";
+}
+
+/**
  * One consolidated digest for a whole scheduled sweep, so a daily routine
- * pushes a single message instead of one per show. Shows that changed get a
- * detail line; shows checked with nothing to do collapse into a tail count.
+ * pushes a single message instead of one per show. Shows that gained something
+ * are grouped first, shows still unfound second, and shows checked with nothing
+ * to do collapse into a tail line — within each group the newest run leads.
  */
 export function formatDailyDigestPushText(
   notifications: NotificationEvent[],
   opts?: { sourceLabelById?: Map<string, string> },
 ): string {
   const withReport = notifications.filter((notification) => notification.report !== undefined);
-  const changed = withReport.filter((notification) => notification.kind !== "already_current");
-  const unchanged = withReport.length - changed.length;
+  const tiers: Record<DigestTier, NotificationEvent[]> = { updated: [], missing: [], current: [] };
+  for (const notification of withReport) {
+    tiers[digestTier(notification)].push(notification);
+  }
 
   // No "每日巡检" header line: the push's title field already carries it, and a
   // repeated heading rendered a duplicate title under it (same fix as the movie
-  // notification). The body is just the per-show list.
-  if (changed.length === 0) {
+  // notification). The body is just the grouped per-show list.
+  if (tiers.updated.length === 0 && tiers.missing.length === 0) {
     return `本次巡检无更新，已检查 ${withReport.length} 部追踪剧集。`;
   }
 
-  const lines: string[] = [];
-  for (const notification of changed) {
+  const detailLine = (notification: NotificationEvent): string | null => {
     const report = notification.report;
     if (report === undefined) {
-      continue;
+      return null;
     }
     const head = report.seasonLabel ? `${report.titleName} ${report.seasonLabel}` : report.titleName;
     const size = landedSize(report);
@@ -523,23 +551,45 @@ export function formatDailyDigestPushText(
       // line ("已获取至最新第 6 集"), never a content-free "已更新".
       detail = segments.join(" · ") || report.lines[0] || "已是最新";
     }
-    // Markdown: bold name + bullet, so Server酱 renders a real list, not a flat
-    // text blob (desp is markdown; bare "·" lines read as a wall of plain text).
+    // Plain text only: the push channel is a WeCom group robot posting msgtype
+    // "text", so markdown (`**bold**`, "- " bullets) would arrive verbatim — and
+    // the 微信 mirror of WeCom never renders markdown anyway. "· " is a real
+    // character, so it reads as a bullet on every surface.
     // Source-drive suffix only present when the push layer passes the map (≥2 drives).
     const source = opts?.sourceLabelById?.get(notification.id);
     const sourceSuffix = source ? ` · 来自${source}` : "";
-    lines.push(`- **${head}** — ${detail}${sourceSuffix}`);
-  }
+    return `· ${head} — ${detail}${sourceSuffix}`;
+  };
 
-  if (unchanged > 0) {
+  const lines: string[] = [];
+  // Fixed order: 拿到东西的在前, 这一轮搜了没结果的居中, 无事发生的收尾。Within a
+  // group the input order is kept, which is createdAt DESC — newest first.
+  const pushGroup = (heading: string, items: NotificationEvent[]): void => {
+    if (items.length === 0) {
+      return;
+    }
+    if (lines.length > 0) {
+      lines.push("");
+    }
+    lines.push(`【${heading}】`);
+    for (const notification of items) {
+      const line = detailLine(notification);
+      if (line !== null) {
+        lines.push(line);
+      }
+    }
+  };
+  pushGroup("本次有更新", tiers.updated);
+  pushGroup("暂未找到", tiers.missing);
+
+  if (tiers.current.length > 0) {
     // Name the shows checked-with-nothing-to-do, don't just count them.
-    const names = withReport
-      .filter((notification) => notification.kind === "already_current")
+    const names = tiers.current
       .map((notification) => notification.report?.titleName)
       .filter((name): name is string => Boolean(name));
     lines.push("");
     lines.push(
-      names.length > 0 ? `其余已是最新：${names.join("、")}` : `其余 ${unchanged} 部已是最新。`,
+      names.length > 0 ? `其余已是最新：${names.join("、")}` : `其余 ${tiers.current.length} 部已是最新。`,
     );
   }
   return lines.join("\n");
