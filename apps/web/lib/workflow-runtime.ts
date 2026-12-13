@@ -36,6 +36,8 @@ import {
   isFreeLlmPreset,
   isBlankEnvValue,
   libraryCategoryOf,
+  legacyMediaLibraryFolderName,
+  mediaLibraryFolderName,
   llmConfigError,
   formatDailyDigestPushText,
   scheduledDigestItems,
@@ -1980,6 +1982,23 @@ async function pushNotificationsSince(
       const drives = await targetRepository.listConnectedStorages(accountId);
       const sourceLabels = resolveDriveSourceLabels(entries, drives);
 
+      // SmartStrm: queue one a_task per landed folder, debounced by the background
+      // worker. Best-effort — a webhook problem never fails a push.
+      try {
+        const { enqueueSmartStrmForLandings } = await import("./smartstrm-webhook");
+        await enqueueSmartStrmForLandings({
+          accountId,
+          entries: entries.map((entry) => ({
+            connectedStorageId: entry.connectedStorageId,
+            report: entry.notification.report,
+          })),
+        });
+      } catch (error) {
+        console.error(
+          `[smartstrm] enqueue failed for ${accountId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+
       const notifications = entries.map((entry) => entry.notification);
       // A scheduled sweep touches many shows; collapse this account's into ONE
       // digest. User-triggered events stay per-resource — each its own message.
@@ -2610,6 +2629,11 @@ export interface LibraryDirNames {
   tvName?: string;
   varietyName?: string;
   animeName?: string;
+  /** Where this drive is mounted inside SmartStrm (e.g. `/quark`). Blank → the
+   *  drive's root (some AList setups mount at `/`). Only used to build paths. */
+  mountPrefix?: string;
+  /** Whether this drive's landings trigger SmartStrm. Absent/false → never. */
+  smartStrm?: boolean;
 }
 
 /** The four-shelf names used when a drive has no custom layout. */
@@ -2632,10 +2656,12 @@ function libraryDirNamesFromPayload(payload: unknown): LibraryDirNames {
     "tvName",
     "varietyName",
     "animeName",
+    "mountPrefix",
   ] as const) {
     const value = source[key];
     if (typeof value === "string" && value.trim()) names[key] = value.trim();
   }
+  if (source.smartStrm === true) names.smartStrm = true;
   return names;
 }
 
@@ -2680,6 +2706,19 @@ export function normalizeLibraryDirNames(input: LibraryDirNames): LibraryDirName
     }
     if (segments.length > 0) names.rootName = segments.join("/");
   }
+  // The mount prefix is a SmartStrm-side path, not a drive folder: allow slashes,
+  // strip trailing ones, and ensure it is absolute. Blank is legitimate — some
+  // AList setups mount the drive at `/`, so the path starts at the media root.
+  // Triggering is a SEPARATE per-drive switch (`smartStrm`), never implied by this.
+  const mount = input.mountPrefix?.trim();
+  if (mount) {
+    const normalized = `/${mount.replace(/^\/+/, "").replace(/\/+$/, "")}`;
+    if (normalized.length > 128) {
+      throw new Error("SmartStrm 挂载前缀不能超过 128 个字符。");
+    }
+    names.mountPrefix = normalized === "/" ? "" : normalized;
+  }
+  if (input.smartStrm === true) names.smartStrm = true;
   return names;
 }
 
@@ -2718,6 +2757,74 @@ export async function saveDriveLibraryDirs(input: {
     animeCid: cids.animeCid,
     createdAt: drive.createdAt,
   });
+}
+
+/** The absolute path of a landed title's folder on ONE drive, as SmartStrm sees
+ *  it: mount prefix + root + shelf + title folder. The title folder is read back
+ *  from the drive so a legacy `Title (Year)` folder (no `{tmdb-N}` suffix) is
+ *  matched instead of guessed. Returns null when the drive is gone or the user
+ *  did not switch SmartStrm on for it (the trigger is a per-drive opt-in, never
+ *  a brand rule; an empty mount prefix just means the AList root). */
+export async function resolveLandedStoragePath(input: {
+  accountId: string;
+  storageId: string;
+  category: LibraryCategory;
+  title: string;
+  year?: number | null;
+  tmdbId: number;
+}): Promise<string | null> {
+  const drive = (await getWorkflowRepository().listConnectedStorages(input.accountId)).find(
+    (storage) => storage.id === input.storageId,
+  );
+  if (!drive) return null;
+  const names = libraryDirNamesFromPayload(drive.payload);
+  if (names.smartStrm !== true) return null;
+  const mount = names.mountPrefix ?? "";
+  const root = names.rootName ?? DEFAULT_LIBRARY_DIR_NAMES.rootName;
+  const categoryName =
+    input.category === "movies"
+      ? names.moviesName ?? DEFAULT_LIBRARY_DIR_NAMES.moviesName
+      : input.category === "variety"
+        ? names.varietyName ?? DEFAULT_LIBRARY_DIR_NAMES.varietyName
+        : input.category === "anime"
+          ? names.animeName ?? DEFAULT_LIBRARY_DIR_NAMES.animeName
+          : names.tvName ?? DEFAULT_LIBRARY_DIR_NAMES.tvName;
+  const preferred = mediaLibraryFolderName({
+    title: input.title,
+    year: input.year,
+    tmdbId: input.tmdbId,
+  });
+  const legacy = legacyMediaLibraryFolderName({ title: input.title, year: input.year });
+  const categoryCid =
+    input.category === "movies"
+      ? drive.moviesCid
+      : input.category === "variety"
+        ? drive.varietyCid
+        : input.category === "anime"
+          ? drive.animeCid
+          : drive.tvCid;
+  let folder = preferred;
+  if (categoryCid) {
+    try {
+      const executor = await getWorkerStorageExecutor(input.accountId, input.storageId);
+      const children = await executor.listChildDirectories(categoryCid);
+      folder =
+        children.find((child) => child.name === preferred)?.name ??
+        children.find((child) => child.name === legacy)?.name ??
+        children.find((child) => child.name.endsWith(`{tmdb-${input.tmdbId}}`))?.name ??
+        preferred;
+    } catch (error) {
+      // Missing/renamed dirs shouldn't block the webhook: fall back to the name
+      // the run would have created.
+      console.warn(
+        `[smartstrm] could not resolve the title folder on ${input.storageId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  const parts = [mount, root, categoryName, folder]
+    .map((part) => part.replace(/^\/+/, "").replace(/\/+$/, ""))
+    .filter((part) => part.length > 0);
+  return `/${parts.join("/")}`;
 }
 
 /** Manual shelf override (电影 / 电视剧 / 综艺 / 动漫). Future acquisitions route

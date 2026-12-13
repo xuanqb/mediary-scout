@@ -172,6 +172,9 @@ export interface WorkerRuntime {
   isDriveConfigured?: () => Promise<boolean>;
   /** How many queued runs may go at once (see DrainDeps). Optional so test runtimes can omit it. */
   concurrency?: () => Promise<number>;
+  /** Send due SmartStrm tasks; returns how many were delivered. Optional so test
+   *  runtimes can omit it. */
+  flushSmartStrm?: () => Promise<number>;
 }
 
 /**
@@ -188,12 +191,14 @@ export async function defaultRuntime(): Promise<WorkerRuntime> {
     workerHasConfiguredDrive,
     getWorkerConcurrency,
   } = await import("./workflow-runtime");
+  const { flushDueSmartStrmWebhooks } = await import("./smartstrm-webhook");
   return {
     runNext: (claim) => runNextQueuedWorkflow(claim),
     concurrency: () => getWorkerConcurrency(),
     runScheduled: () => runScheduledType3(),
     recover: () => recoverOrphanedRuns(),
     isDriveConfigured: () => workerHasConfiguredDrive(),
+    flushSmartStrm: () => flushDueSmartStrmWebhooks(),
   };
 }
 
@@ -224,6 +229,21 @@ export function startBackgroundWorker(options?: { pollMs?: number; runtime?: Wor
   const pollMs = options?.pollMs ?? 3000;
   console.log(`[background-worker] started (poll ${pollMs}ms)`);
   const loadRuntime = options?.runtime ? async () => options.runtime! : defaultRuntime;
+  // SmartStrm flush is independent of draining: a long acquisition must not hold
+  // a debounced task back (and vice versa).
+  const flushSmartStrm = async () => {
+    try {
+      const runtime = await loadRuntime();
+      const sent = await runtime.flushSmartStrm?.();
+      if (sent && sent > 0) {
+        console.log(`[background-worker] delivered ${sent} SmartStrm task(s)`);
+      }
+    } catch (error) {
+      console.error(
+        `[background-worker] SmartStrm flush failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
   let running = false;
   const tick = async () => {
     if (running) {
@@ -263,6 +283,10 @@ export function startBackgroundWorker(options?: { pollMs?: number; runtime?: Wor
     setInterval(() => {
       void tick();
     }, pollMs);
+    setInterval(() => {
+      void flushSmartStrm();
+    }, pollMs);
     void tick();
+    void flushSmartStrm();
   })();
 }

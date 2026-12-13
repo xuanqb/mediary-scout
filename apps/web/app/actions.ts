@@ -99,6 +99,116 @@ export async function saveDriveLibraryDirsAction(input: {
   return { success: true };
 }
 
+/** Settings「SmartStrm 自动入库」: the external SmartStrm instance a landed run
+ *  pokes so it generates .strm for Emby. Disabling clears the pending queue (a
+ *  debounced task must not fire minutes later after the user turned it off). */
+export async function saveSmartStrmConfigAction(input: {
+  config: {
+    enabled: boolean;
+    url: string;
+    authorization: string;
+    taskNames: Record<string, string>;
+    quietSeconds: number;
+    maxWaitSeconds: number;
+    retries: number;
+    incremental: boolean;
+    dirTimeCheck: boolean;
+    delaySeconds: number;
+    embyRefreshSeconds: number;
+  };
+}): Promise<PushSettingsActionResult> {
+  assertNotDemo();
+  try {
+    // 服务端会向用户填写的任意地址发 POST —— 与 PanSou 探活同一类 SSRF 面，
+    // 因此同样只允许站主修改（多用户下非站主只读）。
+    const { resolveCurrentIsOwner } = await import("../lib/settings-attention-server");
+    if (!(await resolveCurrentIsOwner())) {
+      return { success: false, message: "只有站主可以修改自动入库配置。" };
+    }
+    const {
+      parseSmartStrmConfig,
+      readSmartStrmConfig,
+      saveSmartStrmConfig,
+      SMARTSTRM_PENDING_SETTING_KEY,
+    } = await import("../lib/smartstrm-webhook");
+    const { getWorkflowRepository, getCurrentAccountId } = await import("../lib/workflow-runtime");
+    const repository = getWorkflowRepository();
+    const accountId = await getCurrentAccountId();
+    const existing = await readSmartStrmConfig(accountId);
+    const next = parseSmartStrmConfig(
+      JSON.stringify({
+        ...input.config,
+        // Blank in the form = "keep the saved one" (never echoed back).
+        authorization: input.config.authorization.trim() || existing.authorization,
+      }),
+    );
+    if (next.url && !/^https?:\/\//i.test(next.url)) {
+      return { success: false, message: "Webhook 地址需以 http:// 或 https:// 开头。" };
+    }
+    if (next.enabled && !next.url) {
+      return { success: false, message: "启用自动入库前请先填写 SmartStrm Webhook 地址。" };
+    }
+    await saveSmartStrmConfig(accountId, next);
+    if (!next.enabled) {
+      await repository.setAccountSetting(accountId, SMARTSTRM_PENDING_SETTING_KEY, "");
+    }
+    revalidatePath("/settings");
+    return { success: true };
+  } catch (error) {
+    return { success: false, message: `保存失败：${String(error)}` };
+  }
+}
+
+/** Settings「测试发送」: one real a_task, never queued or logged. The path comes
+ *  from the first drive the user switched SmartStrm on for. */
+export async function testSmartStrmWebhookAction(input: {
+  url: string;
+  authorization: string;
+  taskName: string;
+}): Promise<PushSettingsActionResult> {
+  assertNotDemo();
+  try {
+    const { resolveCurrentIsOwner } = await import("../lib/settings-attention-server");
+    if (!(await resolveCurrentIsOwner())) {
+      return { success: false, message: "只有站主可以测试自动入库 Webhook。" };
+    }
+    const { testSmartStrmWebhook, readSmartStrmConfig } = await import("../lib/smartstrm-webhook");
+    const { getCurrentAccountId, getAccountConnectedStorages, DEFAULT_LIBRARY_DIR_NAMES } = await import(
+      "../lib/workflow-runtime"
+    );
+    const accountId = await getCurrentAccountId();
+    const existing = await readSmartStrmConfig(accountId);
+    const drives = await getAccountConnectedStorages();
+    const drive = drives.find((item) => item.libraryDirs.smartStrm === true);
+    if (!drive) {
+      return {
+        success: false,
+        message: "还没给任何网盘打开「触发 SmartStrm 自动入库」，先在网盘卡的媒体库目录里勾选。",
+      };
+    }
+    const parts = [
+      drive.libraryDirs.mountPrefix ?? "",
+      drive.libraryDirs.rootName ?? DEFAULT_LIBRARY_DIR_NAMES.rootName,
+      drive.libraryDirs.moviesName ?? DEFAULT_LIBRARY_DIR_NAMES.moviesName,
+    ];
+    const storagePath = `/${parts
+      .map((part) => part.replace(/^\/+/, "").replace(/\/+$/, ""))
+      .filter((part) => part.length > 0)
+      .join("/")}`;
+    const result = await testSmartStrmWebhook({
+      url: input.url.trim() || existing.url,
+      authorization: input.authorization.trim() || existing.authorization,
+      taskName: input.taskName,
+      storagePath,
+    });
+    return result.success
+      ? { success: true, message: result.message }
+      : { success: false, message: result.message };
+  } catch (error) {
+    return { success: false, message: `测试失败：${String(error)}` };
+  }
+}
+
 /** Manual shelf override: 电影 / 电视剧 / 综艺 / 动漫. */
 export async function setTitleLibraryCategoryAction(input: {
   titleId: string;

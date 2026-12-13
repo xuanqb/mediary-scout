@@ -408,6 +408,9 @@ export interface NotificationReport {
   status: NotificationReportStatus;
   /** 1–2 concise summary lines, e.g. ["已获取至最新第 12 集 · 后续更新自动追踪"]. */
   lines: string[];
+  /** True only when this run actually landed new files. A patrol no-op or an
+   *  Emby-only skip must NOT trigger downstream automation (SmartStrm). */
+  landed?: boolean;
   /** Episodes obtained THIS run (the daily-sweep additions). */
   newlyObtained: string[];
   /** Aired-but-not-obtained genuine gaps. Never includes unaired episodes. */
@@ -428,6 +431,8 @@ export interface NotificationReport {
   landingDir?: string;
   /** Short drive labels where files landed during this run (e.g. ["115"] or ["115", "123"]). */
   driveLabels?: string[];
+  /** Connected storage ids that actually received files this run (multi-drive). */
+  landedStorageIds?: string[];
 }
 
 export interface NotificationEvent {

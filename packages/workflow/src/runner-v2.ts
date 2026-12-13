@@ -671,6 +671,7 @@ function appendMultiDriveBreakdownToNotifications(
     touched.map((d) => [d.storageId, shortDriveLabel(d.label)]),
   );
   const driveLabels = [...new Set(drivesWithFiles.map((d) => shortDriveLabel(d.label)))];
+  const landedStorageIds = [...new Set(drivesWithFiles.map((d) => d.storageId))];
   const countByStorage = new Map<string, Set<string>>();
   for (const c of copies) {
     let set = countByStorage.get(c.storageId);
@@ -694,6 +695,7 @@ function appendMultiDriveBreakdownToNotifications(
     const nextReport = {
       ...n.report,
       ...(driveLabels.length > 0 ? { driveLabels } : {}),
+      ...(landedStorageIds.length > 0 ? { landed: true, landedStorageIds } : {}),
       ...(breakdownLine ? { lines: [...n.report.lines, breakdownLine] } : {}),
     };
     return {
@@ -1633,11 +1635,14 @@ export async function runMovieAcquisitionV2AndPersist(input: {
   }
   const obtainedMovie = result.episodes.filter((ep) => ep.obtained);
   let movieDriveLabels: string[] = [];
+  let movieLandedStorageIds: string[] = [];
   if (obtainedMovie.length > 0) {
     if (activeMovieScans.length > 0) {
       movieDriveLabels = activeMovieScans.map((s) => shortDriveLabel(s.drive.label));
+      movieLandedStorageIds = activeMovieScans.map((s) => s.drive.storageId);
     } else if (replacedMovieResult?.driveLabel) {
       movieDriveLabels = [replacedMovieResult.driveLabel];
+      if (replacedMovieResult.driveId) movieLandedStorageIds = [replacedMovieResult.driveId];
     }
   }
   const movieNotifications = stampNotifications(result.notifications, input.notice).map((n) => {
@@ -1657,6 +1662,9 @@ export async function runMovieAcquisitionV2AndPersist(input: {
       lines: nextLines,
       ...nextSize,
       ...(movieDriveLabels.length > 0 ? { driveLabels: [...new Set(movieDriveLabels)] } : {}),
+      ...(movieLandedStorageIds.length > 0
+        ? { landedStorageIds: [...new Set(movieLandedStorageIds)] }
+        : {}),
     };
     return {
       ...n,

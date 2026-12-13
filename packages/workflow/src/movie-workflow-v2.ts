@@ -269,15 +269,17 @@ function buildResult(input: {
       searchSourceFaultReason: classifySearchSourceFault(input.auditEvents)?.reason ?? null,
       meta,
     });
+    const replacedNow = (input.replacementResults ?? []).some((result) => result.outcome === "replaced");
+    const replacementReport = replacedNow ? { ...report, landed: true } : report;
     const notification: NotificationEvent = {
       id: `notification_${input.request.workflowRunId}`,
       workflowRunId: input.request.workflowRunId,
       kind: report.status === "failed" ? "transfer_failed" : "replacement_done",
       title: t.title,
-      body: formatReportPushText(report),
+      body: formatReportPushText(replacementReport),
       createdAt: input.now(),
       trigger: "user",
-      report,
+      report: replacementReport,
     };
     return {
       status: input.status,
@@ -309,7 +311,7 @@ function buildResult(input: {
         lines: ["Emby 已有，跳过获取"],
       }
     : input.obtained
-      ? baseReport
+      ? { ...baseReport, landed: true }
       : {
           ...baseReport,
           ...emptyRunOutcome(

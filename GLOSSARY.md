@@ -72,6 +72,14 @@ _Avoid_: 定时任务、监控
 面向人的推送消息，例如企业微信群机器人。
 _Avoid_: Webhook、事件
 
+**SmartStrm Trigger（自动入库触发）**：
+某块网盘上的 `Landed` 事实所触发的对外调用：按该盘的挂载前缀拼出标题文件夹路径，请外部 SmartStrm 生成 `.strm`。是否触发由**盘级开关**决定，与是否填了挂载前缀无关（前缀留空表示该盘挂在 SmartStrm/AList 的根目录）。
+_Avoid_: 同步、入库、扫描
+
+**Emby Rescan（补扫）**：
+`.strm` 生成之后，为让 Emby 发现新文件而补做的一次库扫描。它不改变任何 `Obtained` 判断，只是让 Emby 追上已经落盘的事实。
+_Avoid_: 重新获取、刷新元数据
+
 ## 约束
 
 **Snapshot-bound**：

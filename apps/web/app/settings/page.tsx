@@ -9,6 +9,8 @@ import { DriveLibraryDirsForm } from "../../components/drive-library-dirs-form";
 import { TestConnectionButton } from "../../components/test-connection-button";
 import { UnbindStorageButton } from "../../components/unbind-storage-button";
 import { PushNotificationForm } from "../../components/push-notification-form";
+import { SmartStrmForm } from "../../components/smartstrm-form";
+import { readSmartStrmConfig, readSmartStrmDeliveries } from "../../lib/smartstrm-webhook";
 import { PreferredLanguageForm } from "../../components/preferred-language-form";
 import { QualityPreferenceForm } from "../../components/quality-preference-form";
 import { LlmConfigForm } from "../../components/llm-config-form";
@@ -175,6 +177,9 @@ export default function SettingsPage({
                   </Suspense>
                   <Suspense fallback={<div className="skeleton skeleton-heading" />}>
                     <PushNotificationSection />
+                  </Suspense>
+                  <Suspense fallback={<div className="skeleton skeleton-heading" />}>
+                    <SmartStrmSection />
                   </Suspense>
                 </>
               }
@@ -951,6 +956,35 @@ async function PushNotificationSection() {
       </div>
 
       <PushNotificationForm configured={Boolean(saved && saved.trim())} />
+    </section>
+  );
+}
+
+async function SmartStrmSection() {
+  await connection();
+  const accountId = await getCurrentAccountId();
+  const config = await readSmartStrmConfig(accountId);
+  const deliveries = await readSmartStrmDeliveries(accountId);
+
+  return (
+    <section className="panel" style={{ maxWidth: 720, marginTop: 24 }}>
+      <div className="panel-header">
+        <div>
+          <h2 className="panel-title">
+            <Clapperboard size={16} aria-hidden style={{ verticalAlign: "-2px", marginRight: 8 }} />
+            SmartStrm 自动入库
+          </h2>
+          <p className="panel-note">
+            巡影把文件落盘后调用 SmartStrm 生成 .strm，并在投递成功后补扫一次 Emby 库；只对勾选了该开关的网盘生效
+          </p>
+        </div>
+      </div>
+
+      <SmartStrmForm
+        initial={{ ...config, authorization: "" }}
+        authorizationSet={config.authorization.length > 0}
+        deliveries={deliveries}
+      />
     </section>
   );
 }
