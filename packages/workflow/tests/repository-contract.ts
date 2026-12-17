@@ -2128,6 +2128,145 @@ export function runRepositoryContract(name: string, harness: RepoHarness): void 
       });
     });
 
+    describe("season washes", () => {
+      // ADR 0004: a season-level wash record lives in season_washes, keyed by
+      // (account, drive, tracked season). All three engines must agree on it.
+      const key = { accountId: "acct_a", drive: "cs_1", trackedSeasonId: "season_1" };
+      const t0 = "2026-12-17T00:00:00.000Z";
+      const t1 = "2026-12-17T00:01:00.000Z";
+      const washInput = {
+        ...key,
+        titleKey: "tmdb_tv_1",
+        seasonNumber: 2,
+        totalEpisodes: 12,
+        latestAiredEpisode: 4,
+        stage: "waiting" as const,
+        now: t0,
+      };
+
+      it("createSeasonWash round-trips the record and never overwrites an existing wash", async () => {
+        const repo = await fresh();
+        const created = await repo.createSeasonWash({ ...washInput, createdTracking: true });
+        expect(created).toEqual({
+          accountId: "acct_a",
+          drive: "cs_1",
+          titleKey: "tmdb_tv_1",
+          trackedSeasonId: "season_1",
+          seasonNumber: 2,
+          stage: "waiting",
+          washedEpisodes: [],
+          totalEpisodes: 12,
+          latestAiredEpisode: 4,
+          requestedAt: t0,
+          createdTracking: true,
+          triggeredAt: null,
+          lastAttemptAt: null,
+        });
+        // Re-registering the same season keeps the live row untouched.
+        expect(await repo.createSeasonWash({ ...washInput, totalEpisodes: 99, now: t1 })).toEqual(created);
+        // A pending insert stamps triggeredAt.
+        const pendingOtherDrive = await repo.createSeasonWash({ ...washInput, drive: "cs_2", stage: "pending", now: t1 });
+        expect(pendingOtherDrive).toMatchObject({ drive: "cs_2", stage: "pending", triggeredAt: t1 });
+
+        expect(await repo.getSeasonWash(key)).toEqual(created);
+        expect(await repo.getSeasonWash({ ...key, drive: "cs_2" })).toEqual(pendingOtherDrive);
+        expect(await repo.getSeasonWash({ ...key, drive: "cs_missing" })).toBeNull();
+        expect(await repo.getSeasonWash({ ...key, accountId: "acct_b" })).toBeNull();
+
+        // Same season id on another account is a separate row.
+        await repo.createSeasonWash({ ...washInput, accountId: "acct_b", now: t1 });
+        expect(await repo.getSeasonWash({ ...key, accountId: "acct_b" })).toMatchObject({
+          accountId: "acct_b",
+          trackedSeasonId: "season_1",
+        });
+        await repo.createSeasonWash({ ...washInput, trackedSeasonId: "season_2", seasonNumber: 3, now: t1 });
+        expect(
+          (await repo.listSeasonWashes()).map((w) => `${w.accountId}/${w.drive}/${w.trackedSeasonId}`).sort(),
+        ).toEqual([
+          "acct_a/cs_1/season_1",
+          "acct_a/cs_1/season_2",
+          "acct_a/cs_2/season_1",
+          "acct_b/cs_1/season_1",
+        ]);
+      });
+
+      it("updateSeasonWash patches only named fields, dedupes washed episodes and returns null for unknown", async () => {
+        const repo = await fresh();
+        const created = await repo.createSeasonWash(washInput);
+        const pending = await repo.updateSeasonWash({
+          ...key,
+          patch: {
+            stage: "pending",
+            triggeredAt: t1,
+            latestAiredEpisode: 12,
+            washedEpisodes: ["S02E01", "S02E01", "S02E02"],
+          },
+        });
+        expect(pending).toEqual({
+          ...created,
+          stage: "pending",
+          triggeredAt: t1,
+          latestAiredEpisode: 12,
+          washedEpisodes: ["S02E01", "S02E02"],
+        });
+        // A later progress patch keeps the fields it does not name.
+        const retried = await repo.updateSeasonWash({
+          ...key,
+          patch: { washedEpisodes: ["S02E02", "S02E03"], lastAttemptAt: t1 },
+        });
+        expect(retried).toEqual({
+          ...created,
+          stage: "pending",
+          triggeredAt: t1,
+          latestAiredEpisode: 12,
+          washedEpisodes: ["S02E02", "S02E03"],
+          lastAttemptAt: t1,
+        });
+        expect(await repo.getSeasonWash(key)).toEqual(retried);
+        expect(
+          await repo.updateSeasonWash({ ...key, trackedSeasonId: "season_missing", patch: { stage: "pending" } }),
+        ).toBeNull();
+      });
+
+      it("deleteSeasonWash / deleteSeasonWashes remove only the matching work rows", async () => {
+        const repo = await fresh();
+        const base = {
+          titleKey: "tmdb_tv_1",
+          seasonNumber: 1,
+          totalEpisodes: 12,
+          latestAiredEpisode: 12,
+          stage: "pending" as const,
+          now: t0,
+        };
+        await repo.createSeasonWash({ ...key, ...base, trackedSeasonId: "season_1" });
+        await repo.createSeasonWash({ ...key, ...base, trackedSeasonId: "season_2", seasonNumber: 2 });
+        await repo.createSeasonWash({ ...key, drive: "cs_2", ...base, trackedSeasonId: "season_3" });
+        await repo.createSeasonWash({ ...key, ...base, titleKey: "tmdb_tv_2", trackedSeasonId: "season_4" });
+
+        // Empty season filter removes nothing.
+        expect(
+          await repo.deleteSeasonWashes({ accountId: "acct_a", drive: "cs_1", titleKey: "tmdb_tv_1", trackedSeasonIds: [] }),
+        ).toBe(0);
+        // A season filter touches only those ids of that work on that drive.
+        expect(
+          await repo.deleteSeasonWashes({
+            accountId: "acct_a", drive: "cs_1", titleKey: "tmdb_tv_1", trackedSeasonIds: ["season_1"],
+          }),
+        ).toBe(1);
+        expect(await repo.getSeasonWash(key)).toBeNull();
+        expect(await repo.getSeasonWash({ ...key, trackedSeasonId: "season_2" })).not.toBeNull();
+        // Without a filter the whole work on that drive goes; other drives/titles stay.
+        expect(await repo.deleteSeasonWashes({ accountId: "acct_a", drive: "cs_1", titleKey: "tmdb_tv_1" })).toBe(1);
+        expect(await repo.getSeasonWash({ ...key, trackedSeasonId: "season_2" })).toBeNull();
+        expect(await repo.getSeasonWash({ ...key, drive: "cs_2", trackedSeasonId: "season_3" })).not.toBeNull();
+        expect(await repo.getSeasonWash({ ...key, trackedSeasonId: "season_4" })).not.toBeNull();
+
+        // Single delete reports whether a row existed.
+        expect(await repo.deleteSeasonWash({ ...key, drive: "cs_2", trackedSeasonId: "season_3" })).toBe(true);
+        expect(await repo.deleteSeasonWash({ ...key, drive: "cs_2", trackedSeasonId: "season_3" })).toBe(false);
+      });
+    });
+
     describe("lifecycle mutations", () => {
       // A standalone QUEUED run for a unique (season, drive) bucket, children cleared so
       // the re-ided run passes validateWorkflowRunSnapshot.
@@ -2514,6 +2653,54 @@ export function runRepositoryContract(name: string, harness: RepoHarness): void 
         expect(await repo.listPendingReplacements(work)).toEqual([]);
         expect(await repo.listWorksWithPendingMessages({ urgentOnly: true })).toEqual([]);
         expect((await repo.listUserMessages(otherDrive))[0]).toMatchObject({ status: "pending" });
+      });
+
+      it("untrackTitle drops the work's season washes: a single-season untrack only its own, the last one all of them", async () => {
+        const repo = await fresh();
+        const base = queuedRun({ id: "uw1", status: "succeeded", connectedStorageId: "cs_uwx", tmdbId: 2468, type: "tv", seasonNumber: 1 });
+        await repo.saveWorkflowRunSnapshot(base);
+        await repo.saveWorkflowRunSnapshot({
+          ...base,
+          season: { ...base.season, id: "season_uw2", seasonNumber: 2 },
+          workflowRun: { ...base.workflowRun, id: "uw2", trackedSeasonId: "season_uw2" },
+          episodes: base.episodes.map((e) => ({ ...e, trackedSeasonId: "season_uw2" })),
+        });
+        const scope = { accountId: "acct_default", connectedStorageId: "cs_uwx" };
+        const t0 = "2026-12-17T00:00:00.000Z";
+        const wash = (trackedSeasonId: string, seasonNumber: number) =>
+          repo.createSeasonWash({
+            accountId: "acct_default",
+            drive: "cs_uwx",
+            titleKey: "title_uw1",
+            trackedSeasonId,
+            seasonNumber,
+            totalEpisodes: 12,
+            latestAiredEpisode: 5,
+            stage: "waiting",
+            createdTracking: true,
+            now: t0,
+          });
+        await wash("season_uw1", 1);
+        await wash("season_uw2", 2);
+        // Same title id on another drive is another work: its wash must survive.
+        const otherDrive = { accountId: "acct_default", drive: "cs_uwx_other", trackedSeasonId: "season_uw1" };
+        await repo.createSeasonWash({
+          ...otherDrive,
+          titleKey: "title_uw1",
+          seasonNumber: 1,
+          totalEpisodes: 12,
+          latestAiredEpisode: 5,
+          stage: "waiting",
+          now: t0,
+        });
+
+        expect(await repo.untrackTitle(2468, scope, "tv", 1)).toEqual({ status: "untracked", removedSeasons: 1 });
+        expect(await repo.getSeasonWash({ accountId: "acct_default", drive: "cs_uwx", trackedSeasonId: "season_uw1" })).toBeNull();
+        expect(await repo.getSeasonWash({ accountId: "acct_default", drive: "cs_uwx", trackedSeasonId: "season_uw2" })).not.toBeNull();
+
+        expect(await repo.untrackTitle(2468, scope, "tv", 2)).toEqual({ status: "untracked", removedSeasons: 1 });
+        expect(await repo.getSeasonWash({ accountId: "acct_default", drive: "cs_uwx", trackedSeasonId: "season_uw2" })).toBeNull();
+        expect(await repo.getSeasonWash(otherDrive)).not.toBeNull();
       });
 
       /** The reservation queueReplaceRequest makes from the states it read earlier. */
