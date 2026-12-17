@@ -4,6 +4,7 @@ import {
   TmdbHttpError,
   TmdbNotFoundError,
   createTmdbMetadataProvider,
+  enqueuePendingSeasonWash,
   episodeCode,
   episodeNumberFromCode,
   ingestPayloadSignature,
@@ -441,13 +442,33 @@ async function queueTask(input: {
       });
     }
     const pending = registration.stage === "pending";
+    let workflowRunId: string | null = null;
+    if (pending && registration.trackedSeasonId !== null) {
+      // A fully-aired season starts immediately (ADR 0005): queue its season_wash
+      // run now instead of waiting for the next sweep slot. Idempotent when the
+      // title already has an active run; the sweep still owns waiting→pending,
+      // retries and fallback.
+      try {
+        const queued = await enqueuePendingSeasonWash({
+          repository: input.repository,
+          accountId: task.accountId,
+          connectedStorageId,
+          trackedSeasonId: registration.trackedSeasonId,
+        });
+        if (queued.status === "queued") workflowRunId = queued.workflowRunId;
+      } catch (error) {
+        console.warn(
+          `[ingest] could not queue season wash run for ${registration.trackedSeasonId}: ${String(error)}`,
+        );
+      }
+    }
     let message = pending ? "已受理，开始整季获取" : "已受理，等待全季播完";
     if (registration.status === "already_washing") {
       message = pending ? "已受理，正在整季获取/换新" : "已受理，已在等全季播完";
     }
     return followingTask(task, {
       message,
-      workflowRunId: null,
+      workflowRunId,
       trackedSeasonId: registration.trackedSeasonId,
       connectedStorageId,
       title: title.title,

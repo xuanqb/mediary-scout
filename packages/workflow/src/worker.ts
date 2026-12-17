@@ -48,6 +48,7 @@ import { syncSeasonAgainstMetadata } from "./season-sync.js";
 import { isSeasonFullyAired, type SeasonWash } from "./season-wash.js";
 import { isBrandStorageAuthError } from "./storage-auth-error.js";
 import { userMessageDrive, type UserMessageScope } from "./user-requests.js";
+import { queueSeasonWashRun } from "./commands.js";
 // Circular with replace-request.ts (it uses this module's claim helpers); both sides
 // only call the other's functions at run time, never at module evaluation.
 import { queueReplaceRequest } from "./replace-request.js";
@@ -903,51 +904,13 @@ export async function runScheduledType3Monitoring(input: {
           })) ?? wash;
       }
       if (current.stage !== "pending") continue;
-      const workflowRunId = input.createWorkflowRunId?.() ?? crypto.randomUUID();
-      const startedAt = now();
-      const reservation = await input.repository.reserveWorkflowRun({
-        accountId: current.accountId,
-        connectedStorageId: state.connectedStorageId,
-        title: state.title,
-        season: state.season,
-        workflowRun: {
-          id: workflowRunId,
-          kind: "season_wash",
-          status: "queued",
-          trackedSeasonId: state.season.id,
-          startedAt,
-          finishedAt: null,
-          auditEvents: [
-            {
-              type: "season_wash_queued",
-              message: `Queued season wash ${workflowRunId}`,
-              data: { seasonNumber: current.seasonNumber },
-            },
-          ],
-        },
-        episodes: state.episodes,
-        resourceSnapshots: [],
-        decisions: [],
-        transferAttempts: [],
-        notifications: [],
-        blockIfTitleHasActiveRun: true,
-        requireTrackedSeason: true,
-        keepCurrentEpisodes: true,
+      await queueSeasonWashRun({
+        wash: current,
+        state,
+        repository: input.repository,
+        now,
+        ...(input.createWorkflowRunId ? { createWorkflowRunId: input.createWorkflowRunId } : {}),
       });
-      if (reservation.status === "reserved") {
-        await input.repository.updateSeasonWash({
-          accountId: current.accountId,
-          drive: current.drive,
-          trackedSeasonId: current.trackedSeasonId,
-          patch: { lastAttemptAt: startedAt },
-        });
-      } else if (reservation.status === "not_tracked") {
-        await input.repository.deleteSeasonWash({
-          accountId: current.accountId,
-          drive: current.drive,
-          trackedSeasonId: current.trackedSeasonId,
-        });
-      }
     } catch (error) {
       console.error(`[season-wash] could not process wash ${wash.trackedSeasonId}: ${String(error)}`);
     }

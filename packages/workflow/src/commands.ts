@@ -15,8 +15,8 @@ import {
   legacyMediaLibraryFolderName,
 } from "./media-library-folder.js";
 import type { StorageExecutor } from "./ports.js";
-import type { WorkflowRepository } from "./repository.js";
-import { isSeasonFullyAired } from "./season-wash.js";
+import type { TrackedSeasonState, WorkflowRepository } from "./repository.js";
+import { isSeasonFullyAired, type SeasonWash } from "./season-wash.js";
 import { userMessageDrive } from "./user-requests.js";
 
 export type TrackingInitializationRequestStatus = "already_running" | "already_tracked" | "queued" | "completed";
@@ -282,6 +282,132 @@ export async function registerSeasonWash(input: {
     now: nowIso,
   });
   return { status: "queued", trackedSeasonId: season.id, stage };
+}
+
+export type SeasonWashRunQueueStatus = "queued" | "already_active" | "not_tracked" | "not_pending";
+
+export interface SeasonWashRunQueueResult {
+  status: SeasonWashRunQueueStatus;
+  /** The queued (or, for already_active, the active) season_wash run id. */
+  workflowRunId: string | null;
+}
+
+/**
+ * Queue the executable `season_wash` run for a pending wash (ADR 0004/0005).
+ * Shared by the patrol wash pass, the web wash registration and the USAPI
+ * wait_complete ingest path so a fully-aired season starts immediately instead
+ * of waiting for the next sweep slot. Mirrors the patrol semantics:
+ * - idempotent: an active run of the title makes the reservation already_active;
+ * - a wash whose season is no longer tracked is dropped (not_tracked);
+ * - the season's own `reserved` anchor is not active, so it never blocks this.
+ */
+export async function queueSeasonWashRun(input: {
+  wash: SeasonWash;
+  state: TrackedSeasonState;
+  repository: WorkflowRepository;
+  now?: () => string;
+  createWorkflowRunId?: () => string;
+}): Promise<SeasonWashRunQueueResult> {
+  const now = input.now ?? (() => new Date().toISOString());
+  const workflowRunId = input.createWorkflowRunId?.() ?? crypto.randomUUID();
+  const startedAt = now();
+  const reservation = await input.repository.reserveWorkflowRun({
+    accountId: input.wash.accountId,
+    connectedStorageId: input.state.connectedStorageId,
+    title: input.state.title,
+    season: input.state.season,
+    workflowRun: {
+      id: workflowRunId,
+      kind: "season_wash",
+      status: "queued",
+      trackedSeasonId: input.state.season.id,
+      startedAt,
+      finishedAt: null,
+      auditEvents: [
+        {
+          type: "season_wash_queued",
+          message: `Queued season wash ${workflowRunId}`,
+          data: { seasonNumber: input.wash.seasonNumber },
+        },
+      ],
+    },
+    episodes: input.state.episodes,
+    resourceSnapshots: [],
+    decisions: [],
+    transferAttempts: [],
+    notifications: [],
+    blockIfTitleHasActiveRun: true,
+    requireTrackedSeason: true,
+    keepCurrentEpisodes: true,
+  });
+  if (reservation.status === "reserved") {
+    await input.repository.updateSeasonWash({
+      accountId: input.wash.accountId,
+      drive: input.wash.drive,
+      trackedSeasonId: input.wash.trackedSeasonId,
+      patch: { lastAttemptAt: startedAt },
+    });
+    return { status: "queued", workflowRunId };
+  }
+  if (reservation.status === "not_tracked") {
+    await input.repository.deleteSeasonWash({
+      accountId: input.wash.accountId,
+      drive: input.wash.drive,
+      trackedSeasonId: input.wash.trackedSeasonId,
+    });
+    return { status: "not_tracked", workflowRunId: null };
+  }
+  if (reservation.status === "already_active") {
+    return { status: "already_active", workflowRunId: reservation.snapshot.workflowRun.id };
+  }
+  // keepCurrentEpisodes implies requireTrackedSeason and no episode-state block,
+  // so already_has_episode_state is unreachable here; treat anything else as a no-op.
+  return { status: "already_active", workflowRunId: null };
+}
+
+/**
+ * Immediately queue the season_wash run for a season whose wash is already
+ * pending (fully aired). Used right after registerSeasonWash by the ingest
+ * wait_complete path and the web wash action; a waiting wash is a no-op
+ * (the patrol still drives waiting→pending). The caller's season may have been
+ * tracked under a different scope, so the state is loaded here.
+ */
+export async function enqueuePendingSeasonWash(input: {
+  repository: WorkflowRepository;
+  accountId: string;
+  connectedStorageId: string;
+  trackedSeasonId: string;
+  now?: () => string;
+  createWorkflowRunId?: () => string;
+}): Promise<SeasonWashRunQueueResult> {
+  const drive = userMessageDrive(input.connectedStorageId);
+  const wash = await input.repository.getSeasonWash({
+    accountId: input.accountId,
+    drive,
+    trackedSeasonId: input.trackedSeasonId,
+  });
+  if (!wash) return { status: "not_pending", workflowRunId: null };
+  if (wash.stage !== "pending") return { status: "not_pending", workflowRunId: null };
+  const states = await input.repository.listTrackedSeasonStates({
+    accountId: input.accountId,
+    connectedStorageId: input.connectedStorageId,
+  });
+  const state = states.find((candidate) => candidate.season.id === input.trackedSeasonId);
+  if (!state) {
+    await input.repository.deleteSeasonWash({
+      accountId: wash.accountId,
+      drive: wash.drive,
+      trackedSeasonId: wash.trackedSeasonId,
+    });
+    return { status: "not_tracked", workflowRunId: null };
+  }
+  return queueSeasonWashRun({
+    wash,
+    state,
+    repository: input.repository,
+    ...(input.now ? { now: input.now } : {}),
+    ...(input.createWorkflowRunId ? { createWorkflowRunId: input.createWorkflowRunId } : {}),
+  });
 }
 
 function staleStartedBefore(nowIso: string, timeoutMs: number | undefined): string | null {

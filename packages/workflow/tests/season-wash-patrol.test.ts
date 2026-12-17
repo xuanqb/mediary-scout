@@ -110,6 +110,17 @@ describe("patrol — season wash", () => {
     expect(active[0]?.workflowRun.status).toBe("queued");
   });
 
+  it("a repeated sweep does not queue a second season_wash run while one is active", async () => {
+    const repo = new InMemoryWorkflowRepository();
+    const f = fixture(2, 1);
+    await seed(repo, f);
+    const sync = { totalEpisodes: 2, latestAiredEpisode: 2 };
+    await runScheduledType3Monitoring(deps(repo, sync));
+    await runScheduledType3Monitoring(deps(repo, sync));
+    const active = await repo.listActiveWorkflowRuns({ accountId: "acct_default", connectedStorageId: "cs_1" });
+    expect(active.map((run) => run.workflowRun.kind)).toEqual(["season_wash"]);
+  });
+
   it("a still-airing washing season stays waiting, shows synced progress and never runs the ordinary patrol", async () => {
     const repo = new InMemoryWorkflowRepository();
     const f = fixture(4, 2);

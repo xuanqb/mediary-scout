@@ -17,12 +17,12 @@
   - `anime`（动漫）→ 正常追更（`track_ongoing`）
   - 电影不变，不适用获取策略
 - 接口：`POST /api/v1/ingest/tasks` 的 `options` 新增可选 `acquisition`：`auto`（缺省，按货架默认解析）/ `wait_complete` / `track_ongoing`；非法值返回 400 `INVALID_ARGUMENT`；仅对 `series` 生效。创建与查询响应 `data.acquisition` 回显生效值（电影为 `null`）。
-- 执行：`wait_complete` 复用 ADR 0004 洗版——等待态完全静止（不搜索、不转存），全季播完（`latestAiredEpisode ≥ totalEpisodes > 0`）后由巡检触发整季获取/换新；已全季播完的季登记后下一轮巡检直接进入获取；旧文件不删，Emby 已有集不重取也不计入目标。等待期任务保持 `following`，`message` 显示等待进度；全部目标集完成后转 `completed`。
+- 执行：`wait_complete` 复用 ADR 0004 洗版——等待态完全静止（不搜索、不转存），全季播完（`latestAiredEpisode ≥ totalEpisodes > 0`）后由巡检触发整季获取/换新；已全季播完的季登记后立即入队整季获取（不等巡检，已有 active run 时幂等跳过）；旧文件不删，Emby 已有集不重取也不计入目标。等待期任务保持 `following`，`message` 显示等待进度；全部目标集完成后转 `completed`。
 - 同一季切换获取策略须使用新 `request_id`；显式策略覆盖只在本次请求生效。
 
 ## 后果
 
-- `docs/usapi-ingest-integration.md` 升至 v1.1：新增 `options.acquisition`、响应 `acquisition`、§2.3 按货架分策略说明与验收用例 26–32。
+- `docs/usapi-ingest-integration.md` 升至 v1.1：新增 `options.acquisition`、响应 `acquisition`、§2.3 按货架分策略说明与验收用例 26–32；v1.2 补充「已全季播完的季登记后立即入队整季获取」。
 - 现有电视剧的缺省 `auto` 请求行为由逐集追更变为先等待全季播完；需要周更的电视剧必须显式指定 `track_ongoing`（或属于综艺/动漫/纪录片货架）。
 - 实现需让 ingest provider 通道可登记洗版（沿用 providerMode、不触发 Emby 扫描、不发通知等约束），并让任务状态推导覆盖洗版等待进度与完成判定。
 - 无需读取各集 `air_date`，无排期兜底逻辑。

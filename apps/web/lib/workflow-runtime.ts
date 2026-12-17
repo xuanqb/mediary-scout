@@ -54,6 +54,7 @@ import {
   queueSeriesInitialization,
   queueTrackingInitialization,
   registerSeasonWash,
+  enqueuePendingSeasonWash,
   reserveMovie,
   enqueueUrgentReplaceRequests,
   runQueuedMovieAcquisition,
@@ -950,7 +951,8 @@ export interface SeasonWashActionResult {
 /**
  * 登记洗版：已追踪的季直接挂上洗版记录（已全季播完则进入待替换）；未追踪的季先
  * 用一条 `reserved` 的 season_wash 锚点建立追踪（不跑 agent），再挂洗版记录。
- * 等待态期间该季完全静止，由巡检在全季播完后触发 season_wash run。
+ * 已全季播完（pending）的季登记后立即入队 season_wash run；等待态期间该季完全
+ * 静止，由巡检在全季播完后翻转并触发 season_wash run。
  */
 export async function queueSeasonWash(
   tmdbId: number,
@@ -973,18 +975,39 @@ export async function queueSeasonWash(
   if (workspace.frozen) {
     return { status: "unsupported", message: frozenDriveMessage(workspace.provider, "获取") };
   }
+  const repository = getWorkflowRepository();
   const registration = await registerSeasonWash({
     tmdbId,
     seasonNumber,
     accountId,
     connectedStorageId: workspace.id,
-    repository: getWorkflowRepository(),
+    repository,
     prepareTarget: async () => {
       const target = await trackingTargetFromCandidateId(`tmdb_tv_${tmdbId}_s${seasonNumber}`);
       if (!target) return null;
       return { title: target.title, season: { ...target.season, storageDirectoryId: "" } };
     },
   });
+  if (
+    registration.trackedSeasonId !== null &&
+    registration.stage === "pending" &&
+    (registration.status === "queued" || registration.status === "already_washing")
+  ) {
+    // A fully-aired season starts immediately instead of waiting for the next
+    // sweep slot; the sweep still owns waiting→pending, retries and fallback.
+    try {
+      await enqueuePendingSeasonWash({
+        repository,
+        accountId,
+        connectedStorageId: workspace.id,
+        trackedSeasonId: registration.trackedSeasonId,
+      });
+    } catch (error) {
+      console.warn(
+        `[season-wash] could not queue wash run for ${registration.trackedSeasonId} immediately: ${String(error)}`,
+      );
+    }
+  }
   switch (registration.status) {
     case "already_washing":
       return {
@@ -992,7 +1015,7 @@ export async function queueSeasonWash(
         message:
           registration.stage === "waiting"
             ? `第 ${seasonNumber} 季已在洗版中，等全季播完后自动开始。`
-            : `第 ${seasonNumber} 季已在洗版中，巡检会接着处理。`,
+            : `第 ${seasonNumber} 季已在洗版中，正在整季获取/换新。`,
       };
     case "blocked":
       return {
@@ -1008,7 +1031,7 @@ export async function queueSeasonWash(
         status: "queued",
         message:
           registration.stage === "pending"
-            ? `第 ${seasonNumber} 季已全季播完，已登记洗版，下一轮巡检开始执行。`
+            ? `第 ${seasonNumber} 季已全季播完，已开始整季洗版。`
             : `第 ${seasonNumber} 季已登记洗版，等全季播完后自动开始。`,
       };
   }
