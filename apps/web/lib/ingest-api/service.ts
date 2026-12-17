@@ -14,13 +14,19 @@ import {
   prepareTrackingTarget,
   queueMovieAcquisition,
   queueTrackingInitialization,
+  registerSeasonWash,
+  resolveIngestAcquisition,
   seasonStartEpisode,
+  userMessageDrive,
+  type IngestAcquisition,
+  type IngestAcquisitionOption,
   type IngestMediaType,
   type IngestNoResourceReason,
   type IngestTask,
   type IngestTaskError,
   type MediaTitle,
   type PersistedWorkflowRunSnapshot,
+  type SeasonWash,
   type TrackedSeason,
   type TrackedSeasonState,
   type WorkflowRepository,
@@ -66,6 +72,7 @@ export interface ParsedIngestCreate {
   year: number;
   title: string;
   quality: IngestQuality;
+  acquisition: IngestAcquisitionOption;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -98,6 +105,16 @@ function parseQuality(value: unknown): IngestQuality {
   if (value === "4k" || value === "4K") return "4k";
   if (value === "1080p" || value === "1080P") return "1080p";
   return "best";
+}
+
+function parseAcquisition(value: unknown): IngestAcquisitionOption {
+  if (value === undefined || value === null || value === "auto") return "auto";
+  if (value === "wait_complete" || value === "track_ongoing") return value;
+  throw new IngestRequestError(
+    400,
+    "INVALID_ARGUMENT",
+    "options.acquisition 必须是 auto、wait_complete 或 track_ongoing",
+  );
 }
 
 /** Validate the public create body. Throws IngestRequestError(400) on any bad field. */
@@ -140,6 +157,7 @@ export function parseIngestCreate(raw: unknown): ParsedIngestCreate {
     year,
     title,
     quality: parseQuality(options?.quality),
+    acquisition: mediaType === "movie" ? "auto" : parseAcquisition(options?.acquisition),
   };
 }
 
@@ -186,6 +204,7 @@ function terminalTask(
     error?: IngestTaskError | null;
     workflowRunId?: string | null;
     trackedSeasonId?: string | null;
+    acquisition?: IngestAcquisition | null;
   },
 ): IngestTask {
   const at = nowIso();
@@ -198,6 +217,7 @@ function terminalTask(
     error: input.error ?? null,
     workflowRunId: input.workflowRunId === undefined ? task.workflowRunId : input.workflowRunId,
     trackedSeasonId: input.trackedSeasonId === undefined ? task.trackedSeasonId : input.trackedSeasonId,
+    acquisition: input.acquisition === undefined ? task.acquisition : input.acquisition,
     updatedAt: at,
     finishedAt: at,
   };
@@ -212,6 +232,7 @@ function followingTask(
     connectedStorageId?: string | null;
     title?: string;
     year?: number;
+    acquisition?: IngestAcquisition | null;
   },
 ): IngestTask {
   return {
@@ -227,6 +248,7 @@ function followingTask(
       input.connectedStorageId === undefined ? task.connectedStorageId : input.connectedStorageId,
     title: input.title ?? task.title,
     year: input.year ?? task.year,
+    acquisition: input.acquisition === undefined ? task.acquisition : input.acquisition,
     updatedAt: nowIso(),
     finishedAt: null,
   };
@@ -368,9 +390,13 @@ async function queueTask(input: {
     providerMode: true,
     ...(quality === undefined ? {} : { providerQuality: quality }),
   };
+  const libraryCategory = libraryCategoryOf(title);
+  // ADR 0005: default policy derives from the shelf; explicit options.acquisition overrides.
+  const acquisition: IngestAcquisition =
+    resolveIngestAcquisition({ option: parsed.acquisition, libraryCategory }) ?? "track_ongoing";
   const embyEpisodes = await episodesInEmby(
     embyConfig,
-    { tmdbId: parsed.tmdbId, category: libraryCategoryOf(title) },
+    { tmdbId: parsed.tmdbId, category: libraryCategory },
     // USAPI decides the final shelf; check every series shelf so a differing
     // classification (animated series → our Anime vs their 电视剧) cannot hide
     // episodes and cause a duplicate delivery.
@@ -381,6 +407,52 @@ async function queueTask(input: {
       message: "本季已完整存在于 Emby",
       alreadyExists: true,
       trackedSeasonId: season.id,
+      acquisition,
+    });
+  }
+  if (acquisition === "wait_complete") {
+    const registration = await registerSeasonWash({
+      tmdbId: parsed.tmdbId,
+      seasonNumber,
+      accountId: task.accountId,
+      connectedStorageId,
+      repository: input.repository,
+      prepareTarget: async () => ({ title, season }),
+    });
+    if (registration.status === "blocked") {
+      throw new IngestTaskFailure({
+        code: "INVALID_ARGUMENT",
+        message: "该季有未处理的换源留言或待换集，无法登记等完结洗版",
+        retryable: false,
+      });
+    }
+    if (registration.status === "already_running") {
+      throw new IngestTaskFailure({
+        code: "TEMPORARY_FAILURE",
+        message: "该作品有获取任务正在运行，请稍后重试",
+        retryable: true,
+      });
+    }
+    if (registration.status === "target_unavailable" || registration.trackedSeasonId === null) {
+      throw new IngestTaskFailure({
+        code: "TEMPORARY_FAILURE",
+        message: "无法获取该季的信息",
+        retryable: true,
+      });
+    }
+    const pending = registration.stage === "pending";
+    let message = pending ? "已受理，开始整季获取" : "已受理，等待全季播完";
+    if (registration.status === "already_washing") {
+      message = pending ? "已受理，正在整季获取/换新" : "已受理，已在等全季播完";
+    }
+    return followingTask(task, {
+      message,
+      workflowRunId: null,
+      trackedSeasonId: registration.trackedSeasonId,
+      connectedStorageId,
+      title: title.title,
+      year: title.year || parsed.year,
+      acquisition: "wait_complete",
     });
   }
   const queued = await queueTrackingInitialization({
@@ -399,6 +471,7 @@ async function queueTask(input: {
     connectedStorageId,
     title: title.title,
     year: title.year || parsed.year,
+    acquisition: "track_ongoing",
   });
 }
 
@@ -455,6 +528,7 @@ export async function createIngestTask(raw: unknown): Promise<{ task: IngestTask
     accountId,
     tmdbId: parsed.tmdbId,
     mediaType: parsed.mediaType,
+    acquisition: null,
     seasonNumber: parsed.seasonNumber,
     year: parsed.year,
     title: parsed.title,
@@ -607,6 +681,21 @@ async function ingestErrorFromRun(
   };
 }
 
+/** Progress line for a wait_complete series (contract §2.3). */
+function washStatusMessage(wash: SeasonWash): string {
+  if (wash.stage === "waiting") {
+    if (wash.totalEpisodes > 0) {
+      return `等全季播完（已播 ${Math.min(wash.latestAiredEpisode, wash.totalEpisodes)}/${wash.totalEpisodes} 集）`;
+    }
+    return `等全季播完（已播 ${wash.latestAiredEpisode} 集）`;
+  }
+  const washed = wash.washedEpisodes.length;
+  if (wash.totalEpisodes > 0) {
+    return `已全季播完，正在整季获取/换新（已处理 ${Math.min(washed, wash.totalEpisodes)}/${wash.totalEpisodes} 集）`;
+  }
+  return `已全季播完，正在整季获取/换新（已处理 ${washed} 集）`;
+}
+
 /** Derive a `following` task's live status from tracking state + its run. */
 export async function resolveTaskStatus(
   task: IngestTask,
@@ -672,6 +761,18 @@ export async function resolveTaskStatus(
   }
 
   if (state) {
+    if (task.acquisition === "wait_complete") {
+      const wash = await repository.getSeasonWash({
+        accountId: task.accountId,
+        drive: userMessageDrive(state.connectedStorageId),
+        trackedSeasonId: state.season.id,
+      });
+      // While the wash registration exists the season is still waiting or being
+      // fetched/replaced — even if every episode already existed before.
+      if (wash) {
+        return followingTask(task, { message: washStatusMessage(wash) });
+      }
+    }
     const start = seasonStartEpisode(state.season);
     const inScope = state.episodes.filter(
       (episode) => episodeNumberFromCode(episode.episodeCode) >= start,
@@ -732,6 +833,7 @@ export function toIngestTaskData(task: IngestTask) {
     task_id: task.id,
     request_id: task.requestId,
     status: task.status,
+    acquisition: task.acquisition ?? null,
     message: task.message,
     already_exists: task.alreadyExists,
     reason: task.reason,

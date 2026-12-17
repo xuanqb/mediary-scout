@@ -53,6 +53,7 @@ import {
   queueMovieAcquisition,
   queueSeriesInitialization,
   queueTrackingInitialization,
+  registerSeasonWash,
   reserveMovie,
   enqueueUrgentReplaceRequests,
   runQueuedMovieAcquisition,
@@ -972,127 +973,45 @@ export async function queueSeasonWash(
   if (workspace.frozen) {
     return { status: "unsupported", message: frozenDriveMessage(workspace.provider, "获取") };
   }
-  const repository = getWorkflowRepository();
-  const connectedStorageId = workspace.id;
-  const drive = userMessageDrive(connectedStorageId);
-  const titleKey = `tmdb_tv_${tmdbId}`;
-  const nowIso = new Date().toISOString();
-
-  const states = (await repository.listTrackedSeasonStates({ accountId, connectedStorageId })).filter(
-    (state) => state.title.tmdbId === tmdbId && state.title.type !== "movie" && state.season.seasonNumber === seasonNumber,
-  );
-  const existingState = states[0];
-  if (existingState) {
-    const existing = await repository.getSeasonWash({ accountId, drive, trackedSeasonId: existingState.season.id });
-    if (existing) {
+  const registration = await registerSeasonWash({
+    tmdbId,
+    seasonNumber,
+    accountId,
+    connectedStorageId: workspace.id,
+    repository: getWorkflowRepository(),
+    prepareTarget: async () => {
+      const target = await trackingTargetFromCandidateId(`tmdb_tv_${tmdbId}_s${seasonNumber}`);
+      if (!target) return null;
+      return { title: target.title, season: { ...target.season, storageDirectoryId: "" } };
+    },
+  });
+  switch (registration.status) {
+    case "already_washing":
       return {
         status: "already_washing",
         message:
-          existing.stage === "waiting"
+          registration.stage === "waiting"
             ? `第 ${seasonNumber} 季已在洗版中，等全季播完后自动开始。`
             : `第 ${seasonNumber} 季已在洗版中，巡检会接着处理。`,
       };
-    }
-    // 未处理的换源留言 / 待换集存在时不能登记洗版：先让用户处理或撤回。
-    const messages = await repository.listUserMessages({ accountId, drive, titleKey });
-    const hasOpenMessage = messages.some((m) => m.status === "pending" || m.status === "processing");
-    const pending = (await repository.listPendingReplacements({ accountId, drive, titleKey })).filter((p) =>
-      p.episode.startsWith(`S${String(seasonNumber).padStart(2, "0")}E`),
-    );
-    if (hasOpenMessage || pending.length > 0) {
+    case "blocked":
       return {
         status: "blocked",
         message: "该季有未处理的换源留言或待换集，先处理完或撤回后再洗版。",
       };
-    }
-    const total = existingState.season.totalEpisodes;
-    const latest = existingState.season.latestAiredEpisode;
-    const fully = isSeasonFullyAired({ totalEpisodes: total, latestAiredEpisode: latest });
-    await repository.createSeasonWash({
-      accountId,
-      drive,
-      titleKey,
-      trackedSeasonId: existingState.season.id,
-      seasonNumber,
-      totalEpisodes: total,
-      latestAiredEpisode: latest,
-      stage: fully ? "pending" : "waiting",
-      createdTracking: false,
-      now: nowIso,
-    });
-    return {
-      status: "queued",
-      message: fully
-        ? `第 ${seasonNumber} 季已全季播完，已登记洗版，下一轮巡检开始执行。`
-        : `第 ${seasonNumber} 季已登记洗版，等全季播完后自动开始。`,
-    };
+    case "already_running":
+      return { status: "already_running", message: "获取任务已在运行中，不会重复创建。" };
+    case "target_unavailable":
+      return { status: "unsupported", message: "无法获取该季的信息。" };
+    case "queued":
+      return {
+        status: "queued",
+        message:
+          registration.stage === "pending"
+            ? `第 ${seasonNumber} 季已全季播完，已登记洗版，下一轮巡检开始执行。`
+            : `第 ${seasonNumber} 季已登记洗版，等全季播完后自动开始。`,
+      };
   }
-
-  // 未追踪的季：准备 TMDB 元数据，用一条 reserved 锚点建立追踪（不跑 agent）。
-  const target = await trackingTargetFromCandidateId(`tmdb_tv_${tmdbId}_s${seasonNumber}`);
-  if (!target) {
-    return { status: "unsupported", message: "无法获取该季的信息。" };
-  }
-  const total = target.season.totalEpisodes;
-  const latest = target.season.latestAiredEpisode;
-  const fully = isSeasonFullyAired({ totalEpisodes: total, latestAiredEpisode: latest });
-  const season: TrackedSeason = { ...target.season, storageDirectoryId: "" };
-  const episodes = createEpisodeStates({
-    trackedSeasonId: season.id,
-    seasonNumber,
-    totalEpisodes: total,
-    latestAiredEpisode: latest,
-  });
-  const reservation = await repository.reserveWorkflowRun({
-    accountId,
-    connectedStorageId,
-    title: target.title,
-    season,
-    episodes,
-    workflowRun: {
-      id: crypto.randomUUID(),
-      kind: "season_wash",
-      status: "reserved",
-      trackedSeasonId: season.id,
-      startedAt: nowIso,
-      finishedAt: null,
-      auditEvents: [{ type: "season_wash_reserved", message: "Reserved season wash tracking" }],
-    },
-    resourceSnapshots: [],
-    decisions: [],
-    transferAttempts: [],
-    notifications: [],
-    blockIfEpisodeStatesExist: true,
-    blockIfTitleHasActiveRun: true,
-  });
-  if (reservation.status === "already_active") {
-    return { status: "already_running", message: "获取任务已在运行中，不会重复创建。" };
-  }
-  const alreadyTrackedNow = reservation.status === "already_has_episode_state";
-  if (alreadyTrackedNow) {
-    const existing = await repository.getSeasonWash({ accountId, drive, trackedSeasonId: season.id });
-    if (existing) {
-      return { status: "already_washing", message: `第 ${seasonNumber} 季已在洗版中。` };
-    }
-  }
-  await repository.createSeasonWash({
-    accountId,
-    drive,
-    titleKey: target.title.id,
-    trackedSeasonId: season.id,
-    seasonNumber,
-    totalEpisodes: total,
-    latestAiredEpisode: latest,
-    stage: fully ? "pending" : "waiting",
-    createdTracking: !alreadyTrackedNow,
-    now: nowIso,
-  });
-  return {
-    status: "queued",
-    message: fully
-      ? `第 ${seasonNumber} 季已全季播完，已开始登记洗版，下一轮巡检执行。`
-      : `第 ${seasonNumber} 季已登记等完结洗版，播完后自动获取并替换。`,
-  };
 }
 
 /** 取消洗版：保留已换好的新文件；专为洗版才追踪且还没有任何文件时一并取消该季追踪。 */

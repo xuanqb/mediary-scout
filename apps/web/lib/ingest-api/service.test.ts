@@ -23,6 +23,7 @@ describe("parseIngestCreate", () => {
       year: 1994,
       title: "肖申克的救赎",
       quality: "best",
+      acquisition: "auto",
     });
   });
 
@@ -30,6 +31,19 @@ describe("parseIngestCreate", () => {
     const parsed = parseIngestCreate({ ...seriesBody, options: { quality: "8k" } });
     expect(parsed.seasonNumber).toBe(2);
     expect(parsed.quality).toBe("best");
+    expect(parsed.acquisition).toBe("auto");
+  });
+
+  it("accepts explicit acquisition modes and rejects unknown ones", () => {
+    expect(
+      parseIngestCreate({ ...seriesBody, options: { acquisition: "wait_complete" } }).acquisition,
+    ).toBe("wait_complete");
+    expect(
+      parseIngestCreate({ ...seriesBody, options: { acquisition: "track_ongoing" } }).acquisition,
+    ).toBe("track_ongoing");
+    expect(() =>
+      parseIngestCreate({ ...seriesBody, options: { acquisition: "weekly" } }),
+    ).toThrow(IngestRequestError);
   });
 
   it("rejects a missing request_id", () => {

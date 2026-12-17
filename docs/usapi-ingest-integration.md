@@ -1,8 +1,12 @@
 # 巡影 × USPAI 媒体入库对接确认
 
-- 版本：v1.0
-- 日期：2026-11-06
+- 版本：v1.1
+- 日期：2026-12-17
 - 对接双方：巡影（mediary-scout，资源服务方）/ USPAI（媒体自动化系统）
+
+> v1.1 增补：剧集默认获取策略按货架区分——电视剧（`tv` 货架）默认**等完结洗版**，综艺（含纪录片、新闻、真人秀、脱口秀）与动漫默认**正常追更**；`POST /api/v1/ingest/tasks` 新增可选 `options.acquisition`；创建/查询响应回显生效的 `acquisition`；同步更新剧集状态说明与验收用例。
+>
+> 以下为 v1.0 定稿说明：
 
 > 本版按 USAPI v0.6 的“一次性提交”模型定稿：
 >
@@ -35,6 +39,8 @@
 | 取消 | 本期不做 |
 | 状态 | `following` / `completed` / `no_resource` / `failed` |
 | 追踪规则 | **电影无资源不追；剧集（含未上映）持续追踪** |
+| 默认获取策略 | 电视剧货架（`tv`）默认等完结洗版；综艺货架（含纪录片、新闻、真人秀、脱口秀）与动漫货架默认正常追更；电影不变；可用 `options.acquisition` 显式覆盖 |
+| 策略判定 | 货架分类由巡影按 TMDB 元数据判定，上游不传分类字段 |
 
 ---
 
@@ -60,13 +66,35 @@
 
 ### 2.3 剧集
 
+剧集的默认获取策略按货架区分（巡影按 TMDB 元数据判定货架）：
+
+| 货架 | 默认获取策略 | 行为 |
+|---|---|---|
+| 电视剧（`tv`） | 等完结洗版（`wait_complete`） | 等待全季播完后整季获取/换新；等待期间不搜索、不转存 |
+| 综艺（`variety`，含纪录片、新闻、真人秀、脱口秀） | 正常追更（`track_ongoing`） | 持续追踪，新集播出后自动投递 |
+| 动漫（`anime`） | 正常追更（`track_ongoing`） | 持续追踪，新集播出后自动投递 |
+
+请求可用 `options.acquisition` 显式覆盖默认值（`wait_complete` / `track_ongoing`），缺省 `auto` 按上表解析。
+
+#### 等完结洗版（`wait_complete`）
+
+- 等待全季播完期间该季静止：不搜索、不转存；任务保持 `following`，`message` 给出等待进度（如「等全季播完（已播 X/Y 集）」）。
+- 触发条件为 TMDB 口径全季播完（`latestAiredEpisode ≥ totalEpisodes > 0`）；播完后由巡检整季获取：优先整季包，找不到可逐集；尚无文件的集一并获取。
+- 已全季播完的季登记后，下一轮巡检直接进入获取，无等待期。
+- 目标集为覆盖范围内、不在 Emby 中的集：已有文件中不在 Emby 的集会被换成新版本（旧文件不删不移，由用户自行清理）；已在 Emby 的集不重取、也不计为洗版目标。
+- 全部目标集获取/换新完成 → `completed`；服务错误 → `failed`，后续重试同 §8.2。
+- **剧集仍不返回 `no_resource`**。
+
+#### 正常追更（`track_ongoing`）
+
 - 尚无已播集 / 未上映 → `following`，巡影继续追踪，等新集播出后自动投递。
 - 连载中暂无资源 → `following`，巡影继续追踪。
 - 已完结季无资源 → `following`，巡影继续追踪。
 - 部分集已交付、仍有缺集 → `following`，巡影继续追。
 - 季已完结且全部获取 → `completed`。
 - 服务错误 → `failed`。
-- **剧集不返回 `no_resource`**；所有非电影情况都由巡影继续追踪，USAPI 不订阅。
+
+**剧集不返回 `no_resource`**；所有非电影情况都由巡影继续处理，USAPI 不订阅。
 
 ### 2.4 创建时的终态
 
@@ -104,7 +132,8 @@ Content-Type: application/json
     "title": "走马上任"
   },
   "options": {
-    "quality": "best"
+    "quality": "best",
+    "acquisition": "auto"
   }
 }
 ```
@@ -118,6 +147,7 @@ Content-Type: application/json
 | `media.year` | integer | 是 | 校验和日志用；目录命名以 TMDB 元数据为准 |
 | `media.title` | string | 否 | 展示和日志用 |
 | `options.quality` | string | 否 | `best` / `4k` / `1080p`，默认 `best`；其他值按 `best` |
+| `options.acquisition` | string | 否 | `auto`（默认）/ `wait_complete` / `track_ongoing`；`auto` 按货架默认解析（见 §2.3）；显式值覆盖默认；仅对 `series` 生效，电影忽略；剧集非法值返回 400 `INVALID_ARGUMENT` |
 
 成功响应：
 
@@ -130,6 +160,7 @@ Content-Type: application/json
     "task_id": "vendor-task-0001",
     "request_id": "usapi-20261106-a91d7b",
     "status": "following",
+    "acquisition": "wait_complete",
     "deduplicated": false,
     "created_at": "2026-11-06T12:30:00+08:00"
   }
@@ -153,7 +184,8 @@ GET http://192.168.123.148:3000/api/v1/ingest/tasks/{task_id}
     "task_id": "vendor-task-0001",
     "request_id": "usapi-20261106-a91d7b",
     "status": "following",
-    "message": "已交付 9 集，继续追踪",
+    "acquisition": "wait_complete",
+    "message": "等全季播完（已播 3/8 集）",
     "already_exists": false,
     "reason": null,
     "error": null,
@@ -166,6 +198,7 @@ GET http://192.168.123.148:3000/api/v1/ingest/tasks/{task_id}
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `status` | string | `following` / `completed` / `no_resource` / `failed` |
+| `acquisition` | string \| null | 生效的获取策略：`wait_complete` / `track_ongoing`；电影为 `null` |
 | `message` | string | 当前阶段或结果说明，可选 |
 | `already_exists` | boolean | 仅 `completed` 时有效：是否因已在 Emby 而跳过 |
 | `reason` | string | 仅 `no_resource` 时有效：`NO_RESOURCE` / `UNRELEASED` |
@@ -193,9 +226,10 @@ GET http://192.168.123.148:3000/api/v1/ingest/tasks/{task_id}
 - 创建返回 `following` 后，USAPI 做 3 次早期检查：1 分钟、10 分钟、1 小时。
 - 之后改为每天对账一次，直到任务进入终态或已有文件入库。
 - 实际入库由 115 文件事件和 Emby webhook 驱动。
-- 巡影内部继续追踪剧集同季新集，投递到同一季目录；不改 API 任务状态。
+- 巡影内部继续追踪正常追更（`track_ongoing`）剧集的同季新集，投递到同一季目录；不改 API 任务状态。
+- 等完结洗版（`wait_complete`）的电视剧在等待期不投递；全季播完后由巡影内部触发整季获取，全部目标集完成后转 `completed`，USAPI 无需订阅。
 - 电影在 `no_resource` / `failed` 后不再追踪。
-- 剧集在 `following` 下持续追踪，直到 `completed` 或 `failed`。
+- 剧集在 `following` 下持续处理，直到 `completed` 或 `failed`。
 
 ---
 
@@ -279,6 +313,7 @@ USAPI 重试约定：
   - 没有落盘文件 → 释放追踪；新 `request_id` 重新开始。
   - 已有部分文件 → 保留文件和追踪；新 `request_id` 作为补缺再跑一轮。
 - 剧集 `following` 的追踪记录会保留；新 `request_id` 绑定已有季，不重复建任务。
+- 同一季切换获取策略（如从正常追更改为等完结洗版，或反之）须使用新 `request_id`；巡影按新请求的策略处理并保留既有追踪关系。
 - 电影 `no_resource` 后不追踪；新 `request_id` 重新开始。
 
 ### 8.3 每日对账
@@ -300,8 +335,8 @@ USAPI 重试约定：
 超过 30 天停止对账只影响 USAPI 的查询：
 
 - 电影：巡影已不追踪，不会再有新文件；
-- 剧集：巡影继续内部追踪，后续新集仍会投递，USAPI 的 115 watcher 仍可入库；
-- 用户本地 `ignore` 同理，不影响巡影继续投递。
+- 剧集：巡影继续内部处理（正常追更继续投递新集；等完结洗版继续等待并在全季播完后触发整季获取），USAPI 的 115 watcher 仍可入库；
+- 用户本地 `ignore` 同理，不影响巡影继续处理。
 
 ---
 
@@ -324,7 +359,7 @@ USAPI 重试约定：
 - 端口：3000 只对 USAPI 网段开放，不做公网映射。
 - 115：使用同一 115 账号下的测试媒体和测试目录。
 - 分类目录：USAPI watcher 监听父目录，覆盖 `Movies` / `TV` / `Variety` / `Anime`（已确认）。
-- 订阅分工：电影 `no_resource` 后由 USAPI 走 MoviePilot 订阅；剧集由巡影继续追踪，USAPI 不订阅。
+- 订阅分工：电影 `no_resource` 后由 USAPI 走 MoviePilot 订阅；剧集由巡影按获取策略继续处理（电视剧默认等完结洗版，综艺/动漫默认正常追更），USAPI 不订阅。
 - 联调联系人：由 USAPI 侧统一把控。
 
 ### 10.1 联调建议片单
@@ -335,7 +370,7 @@ USAPI 重试约定：
 |---|---|---|---|
 | 电影主用例 | 彗星来的那一夜 / Coherence | `220289` | 2014 年，约 89 分钟，115 资源多为 1–2GB |
 | 电影备选 | 这个男人来自地球 / The Man from Earth | `13363` | 2007 年，约 87 分钟，场景单一、版本体积小 |
-| 剧集用例 | 银翼杀手2099 / Blade Runner 2099 | `171802` | 2026-11-25 首播，第 1 季 8 集；未开播验证 `following` 与后续新集投递 |
+| 剧集用例 | 银翼杀手2099 / Blade Runner 2099 | `171802` | 2026-11-25 首播，第 1 季 8 集；电视剧货架默认等完结洗版，验证 `following` 等待与全季播完后整季获取 |
 
 ---
 
@@ -348,9 +383,9 @@ USAPI 重试约定：
 | 3 | 电影未上映 | `no_resource`，`reason=UNRELEASED`；USAPI 走 MoviePilot 订阅 |
 | 4 | 电影无资源 | `no_resource`，`reason=NO_RESOURCE`；USAPI 可订阅 |
 | 5 | 剧集第 2 季 | 只保存 `Season 02` |
-| 6 | 连载剧第 2 季 | 创建 `following`；同季新集继续投递；USAPI 不持续轮询 |
-| 7 | 剧集未上映 / 尚无已播集 | `following`；巡影继续追踪；USAPI 不订阅 |
-| 8 | 已完结季缺集 | `following`；巡影继续追 |
+| 6 | 连载中综艺/动漫第 2 季（或显式 `track_ongoing` 的电视剧） | 创建 `following`；同季新集继续投递；USAPI 不持续轮询 |
+| 7 | 电视剧连载中 / 尚无已播集（缺省 `auto`） | `following`，等待全季播完（不搜索、不转存）；播完后自动整季获取；USAPI 不订阅 |
+| 8 | 已完结季缺集（`track_ongoing`） | `following`；巡影继续追 |
 | 9 | 剧集完结且齐全 | `completed` |
 | 10 | 同一 `request_id` 重复提交 | 返回同一 `task_id`，`deduplicated=true` |
 | 11 | Emby 不可达 | `failed`，`EMBY_UNAVAILABLE`；USAPI 最多重试 3 次 |
@@ -368,3 +403,10 @@ USAPI 重试约定：
 | 23 | 30 天后停止对账 | 电影不再投递；剧集继续追踪，115 watcher 仍可入库 |
 | 24 | 动漫剧集 | 保存到 `Anime/<名称 (年份) {tmdb-N}>/Season NN/` |
 | 25 | 综艺 | 保存到 `Variety/<名称 (年份) {tmdb-N}>/Season NN/` |
+| 26 | 电视剧连载季缺省创建 | `acquisition=wait_complete`；等待期间不搜索、不转存，message 显示等全季播完进度 |
+| 27 | 电视剧已全季播完且未获取 | 登记后下一轮巡检直接整季获取，无等待期；全部目标集完成后 `completed` |
+| 28 | 综艺（含纪录片等）或动漫缺省创建 | `acquisition=track_ongoing`，行为同 v1.0 |
+| 29 | 显式 `acquisition=track_ongoing` 的电视剧 | 按正常追更 |
+| 30 | 显式 `acquisition=wait_complete` 的综艺/动漫 | 按等完结洗版 |
+| 31 | `options.acquisition` 非法值 | 400 `INVALID_ARGUMENT` |
+| 32 | 创建/查询响应 | `data.acquisition` 回显生效策略；电影为 `null` |

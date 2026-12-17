@@ -4,6 +4,7 @@ import {
   InMemoryWorkflowRepository,
   queueMovieAcquisition,
   queueTrackingInitialization,
+  userMessageDrive,
   type IngestTask,
   type MediaTitle,
   type PersistedWorkflowRunSnapshot,
@@ -56,6 +57,7 @@ function taskOf(overrides: Partial<IngestTask>): IngestTask {
     accountId: DEFAULT_ACCOUNT_ID,
     tmdbId: 278,
     mediaType: "movie",
+    acquisition: null,
     seasonNumber: null,
     year: 1994,
     title: "肖申克的救赎",
@@ -176,6 +178,87 @@ describe("resolveTaskStatus", () => {
     });
     const resolved = await resolveTaskStatus(task, repository);
     expect(resolved.status).toBe("completed");
+  });
+
+  it("reports wait_complete progress while a wash is waiting", async () => {
+    const title = tvTitle(1004);
+    const repository = new InMemoryWorkflowRepository();
+    const queued = await queueTrackingInitialization({
+      title,
+      season: seasonOf(title, 8, 3),
+      keyword: title.title,
+      repository,
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+    });
+    await repository.createSeasonWash({
+      accountId: DEFAULT_ACCOUNT_ID,
+      drive: userMessageDrive("cs_test"),
+      titleKey: title.id,
+      trackedSeasonId: `${title.id}_s2`,
+      seasonNumber: 2,
+      totalEpisodes: 8,
+      latestAiredEpisode: 3,
+      stage: "waiting",
+      createdTracking: true,
+      now: "2026-12-17T08:00:00.000Z",
+    });
+    const task = taskOf({
+      tmdbId: title.tmdbId,
+      mediaType: "series",
+      acquisition: "wait_complete",
+      seasonNumber: 2,
+      workflowRunId: queued.workflowRunId,
+      connectedStorageId: "cs_test",
+    });
+    const resolved = await resolveTaskStatus(task, repository);
+    expect(resolved.status).toBe("following");
+    expect(resolved.message).toBe("等全季播完（已播 3/8 集）");
+  });
+
+  it("does not complete a wait_complete season while its pending wash remains", async () => {
+    const title = tvTitle(1005);
+    const repository = new InMemoryWorkflowRepository();
+    const queued = await queueTrackingInitialization({
+      title,
+      season: seasonOf(title, 2, 2),
+      keyword: title.title,
+      repository,
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+    });
+    const snapshot = (await repository.getWorkflowRunSnapshot(queued.workflowRunId!))!;
+    await finishRun(repository, snapshot, "succeeded", { obtained: true });
+    const key = {
+      accountId: DEFAULT_ACCOUNT_ID,
+      drive: userMessageDrive("cs_test"),
+      trackedSeasonId: `${title.id}_s2`,
+    };
+    await repository.createSeasonWash({
+      ...key,
+      titleKey: title.id,
+      seasonNumber: 2,
+      totalEpisodes: 2,
+      latestAiredEpisode: 2,
+      stage: "pending",
+      createdTracking: false,
+      now: "2026-12-17T08:00:00.000Z",
+    });
+    const task = taskOf({
+      tmdbId: title.tmdbId,
+      mediaType: "series",
+      acquisition: "wait_complete",
+      seasonNumber: 2,
+      workflowRunId: queued.workflowRunId,
+      connectedStorageId: "cs_test",
+    });
+    const pending = await resolveTaskStatus(task, repository);
+    expect(pending.status).toBe("following");
+    expect(pending.message).toBe("已全季播完，正在整季获取/换新（已处理 0/2 集）");
+
+    await repository.deleteSeasonWash(key);
+    const completed = await resolveTaskStatus(task, repository);
+    expect(completed.status).toBe("completed");
   });
 
   it("surfaces EMBY_UNAVAILABLE from a failed provider run", async () => {

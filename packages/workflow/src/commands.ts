@@ -16,6 +16,8 @@ import {
 } from "./media-library-folder.js";
 import type { StorageExecutor } from "./ports.js";
 import type { WorkflowRepository } from "./repository.js";
+import { isSeasonFullyAired } from "./season-wash.js";
+import { userMessageDrive } from "./user-requests.js";
 
 export type TrackingInitializationRequestStatus = "already_running" | "already_tracked" | "queued" | "completed";
 
@@ -135,6 +137,151 @@ export async function queueTrackingInitialization(input: {
     notification: null,
     progress: summarizeEpisodeProgress(season, initialEpisodes),
   };
+}
+
+export type SeasonWashRegistrationStatus =
+  | "queued"
+  | "already_washing"
+  | "blocked"
+  | "already_running"
+  | "target_unavailable";
+
+export interface SeasonWashRegistrationResult {
+  status: SeasonWashRegistrationStatus;
+  trackedSeasonId: string | null;
+  /** Wash stage for queued/already_washing results. */
+  stage: "waiting" | "pending" | null;
+}
+
+/**
+ * Register a season wash (ADR 0004) without UI/session concerns. Shared by the
+ * web action entrypoint and the USAPI ingest provider (ADR 0005 wait_complete).
+ * An untracked season is tracked via a `reserved` season_wash anchor (no agent
+ * run); an already-tracked season just gets the wash record.
+ */
+export async function registerSeasonWash(input: {
+  tmdbId: number;
+  seasonNumber: number;
+  accountId: string;
+  connectedStorageId: string;
+  repository: WorkflowRepository;
+  /** Called only when the season is not tracked yet — prepared season metadata
+   *  (caller may carry providerMode / providerQuality on the season). */
+  prepareTarget?: () => Promise<{ title: MediaTitle; season: TrackedSeason } | null>;
+  now?: () => string;
+  createWorkflowRunId?: () => string;
+}): Promise<SeasonWashRegistrationResult> {
+  const nowIso = (input.now ?? (() => new Date().toISOString()))();
+  const repository = input.repository;
+  const accountId = input.accountId;
+  const connectedStorageId = input.connectedStorageId;
+  const drive = userMessageDrive(connectedStorageId);
+  const seasonNumber = input.seasonNumber;
+
+  const states = (await repository.listTrackedSeasonStates({ accountId, connectedStorageId })).filter(
+    (state) =>
+      state.title.tmdbId === input.tmdbId &&
+      state.title.type !== "movie" &&
+      state.season.seasonNumber === seasonNumber,
+  );
+  const existingState = states[0];
+  if (existingState) {
+    const existing = await repository.getSeasonWash({ accountId, drive, trackedSeasonId: existingState.season.id });
+    if (existing) {
+      return { status: "already_washing", trackedSeasonId: existingState.season.id, stage: existing.stage };
+    }
+    // 未处理的换源留言 / 待换集存在时不能登记洗版：先让用户处理或撤回。
+    const titleKey = existingState.title.id;
+    const messages = await repository.listUserMessages({ accountId, drive, titleKey });
+    const hasOpenMessage = messages.some((message) => message.status === "pending" || message.status === "processing");
+    const pending = (await repository.listPendingReplacements({ accountId, drive, titleKey })).filter((pending) =>
+      pending.episode.startsWith(`S${String(seasonNumber).padStart(2, "0")}E`),
+    );
+    if (hasOpenMessage || pending.length > 0) {
+      return { status: "blocked", trackedSeasonId: existingState.season.id, stage: null };
+    }
+    const totalEpisodes = existingState.season.totalEpisodes;
+    const latestAiredEpisode = existingState.season.latestAiredEpisode;
+    const stage = isSeasonFullyAired({ totalEpisodes, latestAiredEpisode }) ? "pending" : "waiting";
+    await repository.createSeasonWash({
+      accountId,
+      drive,
+      titleKey,
+      trackedSeasonId: existingState.season.id,
+      seasonNumber,
+      totalEpisodes,
+      latestAiredEpisode,
+      stage,
+      createdTracking: false,
+      now: nowIso,
+    });
+    return { status: "queued", trackedSeasonId: existingState.season.id, stage };
+  }
+
+  const target = input.prepareTarget ? await input.prepareTarget() : null;
+  if (!target) {
+    return { status: "target_unavailable", trackedSeasonId: null, stage: null };
+  }
+  const { title, season } = target;
+  const totalEpisodes = season.totalEpisodes;
+  const latestAiredEpisode = season.latestAiredEpisode;
+  const stage = isSeasonFullyAired({ totalEpisodes, latestAiredEpisode }) ? "pending" : "waiting";
+  const episodes = createEpisodeStates({
+    trackedSeasonId: season.id,
+    seasonNumber,
+    totalEpisodes,
+    latestAiredEpisode,
+  });
+  const workflowRunId = input.createWorkflowRunId?.() ?? crypto.randomUUID();
+  const reservation = await repository.reserveWorkflowRun({
+    accountId,
+    connectedStorageId,
+    title,
+    season,
+    workflowRun: {
+      id: workflowRunId,
+      kind: "season_wash",
+      status: "reserved",
+      trackedSeasonId: season.id,
+      startedAt: nowIso,
+      finishedAt: null,
+      auditEvents: [{ type: "season_wash_reserved", message: "Reserved season wash tracking" }],
+    },
+    episodes,
+    resourceSnapshots: [],
+    decisions: [],
+    transferAttempts: [],
+    notifications: [],
+    blockIfEpisodeStatesExist: true,
+    blockIfTitleHasActiveRun: true,
+  });
+  if (reservation.status === "already_active") {
+    return { status: "already_running", trackedSeasonId: season.id, stage: null };
+  }
+  const alreadyTrackedNow = reservation.status === "already_has_episode_state";
+  if (alreadyTrackedNow) {
+    const existing = await repository.getSeasonWash({
+      accountId,
+      drive,
+      trackedSeasonId: season.id,
+    });
+    if (existing) {
+      return { status: "already_washing", trackedSeasonId: season.id, stage: existing.stage };
+    }
+  }
+  await repository.createSeasonWash({
+    accountId,
+    drive,
+    titleKey: title.id,
+    trackedSeasonId: season.id,
+    seasonNumber,
+    totalEpisodes,
+    latestAiredEpisode,
+    stage,
+    createdTracking: !alreadyTrackedNow,
+    now: nowIso,
+  });
+  return { status: "queued", trackedSeasonId: season.id, stage };
 }
 
 function staleStartedBefore(nowIso: string, timeoutMs: number | undefined): string | null {

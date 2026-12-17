@@ -317,6 +317,7 @@ const SCHEMA = `
     account_id text NOT NULL DEFAULT 'acct_default',
     tmdb_id bigint NOT NULL,
     media_type text NOT NULL,
+    acquisition text,
     season_number integer,
     year integer NOT NULL,
     title text NOT NULL,
@@ -336,6 +337,7 @@ const SCHEMA = `
     finished_at text
   );
   CREATE INDEX IF NOT EXISTS ingest_tasks_status ON ingest_tasks (status);
+  ALTER TABLE ingest_tasks ADD COLUMN IF NOT EXISTS acquisition text;
   ALTER TABLE tracked_seasons ADD COLUMN IF NOT EXISTS account_id text NOT NULL DEFAULT 'acct_default';
   ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS account_id text NOT NULL DEFAULT 'acct_default';
   ALTER TABLE tracked_seasons ADD COLUMN IF NOT EXISTS connected_storage_id text;
@@ -460,6 +462,8 @@ function ingestTaskFromRow(row: Record<string, unknown>): IngestTask {
     accountId: String(row.account_id),
     tmdbId: Number(row.tmdb_id),
     mediaType: String(row.media_type) as IngestTask["mediaType"],
+    acquisition:
+      row.acquisition === "wait_complete" || row.acquisition === "track_ongoing" ? row.acquisition : null,
     seasonNumber: row.season_number === null || row.season_number === undefined ? null : Number(row.season_number),
     year: Number(row.year),
     title: String(row.title),
@@ -485,7 +489,7 @@ function ingestTaskFromRow(row: Record<string, unknown>): IngestTask {
 }
 
 const INGEST_TASK_COLUMNS =
-  "id, request_id, account_id, tmdb_id, media_type, season_number, year, title, status, message, " +
+  "id, request_id, account_id, tmdb_id, media_type, acquisition, season_number, year, title, status, message, " +
   "already_exists, reason, error_code, error_message, error_retryable, workflow_run_id, " +
   "tracked_season_id, connected_storage_id, payload_signature, created_at, updated_at, finished_at";
 
@@ -1397,7 +1401,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     const result = await this.pool.query(
       "INSERT INTO ingest_tasks (" +
         `${INGEST_TASK_COLUMNS}` +
-        ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) " +
+        ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) " +
         "ON CONFLICT (request_id) DO NOTHING RETURNING " +
         INGEST_TASK_COLUMNS,
       [
@@ -1406,6 +1410,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         task.accountId,
         task.tmdbId,
         task.mediaType,
+        task.acquisition,
         task.seasonNumber,
         task.year,
         task.title,
@@ -1446,7 +1451,8 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     await this.pool.query(
       "UPDATE ingest_tasks SET status = $2, message = $3, already_exists = $4, reason = $5, " +
         "error_code = $6, error_message = $7, error_retryable = $8, workflow_run_id = $9, " +
-        "tracked_season_id = $10, connected_storage_id = $11, updated_at = $12, finished_at = $13 " +
+        "tracked_season_id = $10, connected_storage_id = $11, updated_at = $12, finished_at = $13, " +
+        "acquisition = $14 " +
         "WHERE id = $1",
       [
         task.id,
@@ -1462,6 +1468,7 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
         task.connectedStorageId,
         task.updatedAt,
         task.finishedAt,
+        task.acquisition,
       ],
     );
   }

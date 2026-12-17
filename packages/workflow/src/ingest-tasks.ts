@@ -5,9 +5,16 @@
  * `following` is an accepted-terminal state — USAPI stops polling it and
  * reconciles daily; only `completed` / `no_resource` / `failed` end a task.
  */
+import type { LibraryCategory } from "./domain.js";
+
 export type IngestTaskStatus = "following" | "completed" | "no_resource" | "failed";
 
 export type IngestMediaType = "movie" | "series";
+
+/** Series acquisition policy (ADR 0005): wait for the whole season, or track episode by episode. */
+export type IngestAcquisition = "wait_complete" | "track_ongoing";
+/** Request option: `auto` resolves by shelf — tv → wait_complete, variety/anime → track_ongoing. */
+export type IngestAcquisitionOption = IngestAcquisition | "auto";
 
 /** Why a task carries `no_resource`. Movies only — a series never reports it. */
 export type IngestNoResourceReason = "NO_RESOURCE" | "UNRELEASED";
@@ -26,6 +33,8 @@ export interface IngestTask {
   accountId: string;
   tmdbId: number;
   mediaType: IngestMediaType;
+  /** Effective series acquisition policy; null for movies (ADR 0005). */
+  acquisition: IngestAcquisition | null;
   /** Null for movies, the requested season for series. */
   seasonNumber: number | null;
   year: number;
@@ -61,4 +70,20 @@ export function ingestPayloadSignature(input: {
 
 export function isTerminalIngestStatus(status: IngestTaskStatus): boolean {
   return status !== "following";
+}
+
+/** Resolve a series request's acquisition option against its shelf classification. */
+export function resolveIngestAcquisition(input: {
+  option: IngestAcquisitionOption;
+  libraryCategory: LibraryCategory | null;
+}): IngestAcquisition | null {
+  if (input.libraryCategory === null || input.libraryCategory === "movies") {
+    return null;
+  }
+  if (input.option !== "auto") {
+    return input.option;
+  }
+  // ADR 0005: only the tv shelf waits for the whole season; variety (incl.
+  // documentary/news/reality/talk) and anime keep normal ongoing tracking.
+  return input.libraryCategory === "tv" ? "wait_complete" : "track_ongoing";
 }

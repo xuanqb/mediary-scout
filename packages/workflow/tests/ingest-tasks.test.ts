@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { IngestTask } from "../src/ingest-tasks.js";
-import { ingestPayloadSignature } from "../src/ingest-tasks.js";
+import { ingestPayloadSignature, resolveIngestAcquisition } from "../src/ingest-tasks.js";
 import { InMemoryWorkflowRepository } from "../src/repository.js";
 import { createSqliteWorkflowRepository, type SqliteWorkflowRepository } from "../src/sqlite.js";
-import { queueMovieAcquisition, queueTrackingInitialization } from "../src/commands.js";
+import { queueMovieAcquisition, queueTrackingInitialization, registerSeasonWash } from "../src/commands.js";
 import { DEFAULT_ACCOUNT_ID, type MediaTitle, type TrackedSeason } from "../src/domain.js";
 
 function makeTask(requestId: string, id: string): IngestTask {
@@ -14,6 +14,7 @@ function makeTask(requestId: string, id: string): IngestTask {
     accountId: DEFAULT_ACCOUNT_ID,
     tmdbId: 275297,
     mediaType: "series",
+    acquisition: "wait_complete",
     seasonNumber: 2,
     year: 2026,
     title: "走马上任",
@@ -154,6 +155,80 @@ describe("ingest task persistence (SQLite)", () => {
     } finally {
       repository.close();
     }
+  });
+});
+
+describe("resolveIngestAcquisition", () => {
+  it("defaults tv to wait_complete and variety/anime to track_ongoing", () => {
+    expect(resolveIngestAcquisition({ option: "auto", libraryCategory: "tv" })).toBe("wait_complete");
+    expect(resolveIngestAcquisition({ option: "auto", libraryCategory: "variety" })).toBe("track_ongoing");
+    expect(resolveIngestAcquisition({ option: "auto", libraryCategory: "anime" })).toBe("track_ongoing");
+    expect(resolveIngestAcquisition({ option: "auto", libraryCategory: "movies" })).toBeNull();
+    expect(resolveIngestAcquisition({ option: "auto", libraryCategory: null })).toBeNull();
+  });
+
+  it("lets an explicit option override the shelf default", () => {
+    expect(resolveIngestAcquisition({ option: "track_ongoing", libraryCategory: "tv" })).toBe("track_ongoing");
+    expect(resolveIngestAcquisition({ option: "wait_complete", libraryCategory: "variety" })).toBe("wait_complete");
+    expect(resolveIngestAcquisition({ option: "wait_complete", libraryCategory: "anime" })).toBe("wait_complete");
+  });
+});
+
+describe("registerSeasonWash (provider/unauthenticated path)", () => {
+  it("tracks an untracked season as reserved and registers a waiting wash with providerMode", async () => {
+    const repository = new InMemoryWorkflowRepository();
+    const result = await registerSeasonWash({
+      tmdbId: 275297,
+      seasonNumber: 2,
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+      repository,
+      prepareTarget: async () => ({ title: { ...tvTitle, libraryCategory: "tv" }, season: tvSeason }),
+    });
+    expect(result).toEqual({ status: "queued", trackedSeasonId: tvSeason.id, stage: "waiting" });
+    const states = await repository.listTrackedSeasonStates({
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+    });
+    expect(states).toHaveLength(1);
+    expect(states[0]?.season.providerMode).toBe(true);
+    const wash = await repository.getSeasonWash({
+      accountId: DEFAULT_ACCOUNT_ID,
+      drive: "cs_test",
+      trackedSeasonId: tvSeason.id,
+    });
+    expect(wash?.stage).toBe("waiting");
+    expect(wash?.createdTracking).toBe(true);
+
+    const again = await registerSeasonWash({
+      tmdbId: 275297,
+      seasonNumber: 2,
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+      repository,
+      prepareTarget: async () => ({ title: tvTitle, season: tvSeason }),
+    });
+    expect(again.status).toBe("already_washing");
+  });
+
+  it("registers a pending wash when the season already fully aired", async () => {
+    const repository = new InMemoryWorkflowRepository();
+    const aired = { ...tvSeason, totalEpisodes: 24, latestAiredEpisode: 24 };
+    const result = await registerSeasonWash({
+      tmdbId: 275297,
+      seasonNumber: 2,
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+      repository,
+      prepareTarget: async () => ({ title: tvTitle, season: aired }),
+    });
+    expect(result.stage).toBe("pending");
+    const wash = await repository.getSeasonWash({
+      accountId: DEFAULT_ACCOUNT_ID,
+      drive: "cs_test",
+      trackedSeasonId: tvSeason.id,
+    });
+    expect(wash?.stage).toBe("pending");
   });
 });
 

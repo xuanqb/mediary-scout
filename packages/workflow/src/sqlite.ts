@@ -139,6 +139,7 @@ interface IngestTaskRow {
   workflow_run_id: string | null;
   tracked_season_id: string | null;
   connected_storage_id: string | null;
+  acquisition: string | null;
   payload_signature: string;
   created_at: string;
   updated_at: string;
@@ -169,6 +170,8 @@ function ingestTaskFromRow(row: IngestTaskRow): IngestTask {
     workflowRunId: row.workflow_run_id ?? null,
     trackedSeasonId: row.tracked_season_id ?? null,
     connectedStorageId: row.connected_storage_id ?? null,
+    acquisition:
+      row.acquisition === "wait_complete" || row.acquisition === "track_ongoing" ? row.acquisition : null,
     payloadSignature: row.payload_signature ?? "",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -406,6 +409,7 @@ export const SQLITE_SCHEMA = `
     workflow_run_id text,
     tracked_season_id text,
     connected_storage_id text,
+    acquisition text,
     payload_signature text NOT NULL DEFAULT '',
     created_at text NOT NULL,
     updated_at text NOT NULL,
@@ -452,6 +456,10 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
       .all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "variety_cid")) {
       this.db.exec("ALTER TABLE connected_storages ADD COLUMN variety_cid text");
+    }
+    const ingestColumns = this.db.prepare("PRAGMA table_info(ingest_tasks)").all() as Array<{ name: string }>;
+    if (!ingestColumns.some((column) => column.name === "acquisition")) {
+      this.db.exec("ALTER TABLE ingest_tasks ADD COLUMN acquisition text");
     }
   }
 
@@ -1561,10 +1569,10 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
     const result = this.db
       .prepare(
         "INSERT INTO ingest_tasks (" +
-          "id, request_id, account_id, tmdb_id, media_type, season_number, year, title, status, message, " +
+          "id, request_id, account_id, tmdb_id, media_type, acquisition, season_number, year, title, status, message, " +
           "already_exists, reason, error_code, error_message, error_retryable, workflow_run_id, " +
           "tracked_season_id, connected_storage_id, payload_signature, created_at, updated_at, finished_at" +
-          ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+          ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
           "ON CONFLICT (request_id) DO NOTHING",
       )
       .run(
@@ -1573,6 +1581,7 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
         task.accountId,
         task.tmdbId,
         task.mediaType,
+        task.acquisition,
         task.seasonNumber,
         task.year,
         task.title,
@@ -1610,7 +1619,8 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
       .prepare(
         "UPDATE ingest_tasks SET status = ?, message = ?, already_exists = ?, reason = ?, " +
           "error_code = ?, error_message = ?, error_retryable = ?, workflow_run_id = ?, " +
-          "tracked_season_id = ?, connected_storage_id = ?, updated_at = ?, finished_at = ? WHERE id = ?",
+          "tracked_season_id = ?, connected_storage_id = ?, updated_at = ?, finished_at = ?, " +
+          "acquisition = ? WHERE id = ?",
       )
       .run(
         task.status,
@@ -1625,6 +1635,7 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
         task.connectedStorageId,
         task.updatedAt,
         task.finishedAt,
+        task.acquisition,
         task.id,
       );
   }
