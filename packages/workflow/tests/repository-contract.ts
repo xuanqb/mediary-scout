@@ -2884,10 +2884,15 @@ export function runRepositoryContract(name: string, harness: RepoHarness): void 
         }).toEqual({ title: kept.current.title, season: kept.current.season, episodes: kept.current.episodes });
 
         // Without the option the handed copy is written wholesale (how init and patrol
-        // reservations set a season's state).
+        // reservations set a season's state). The library-recency stamp is the exception:
+        // stampTrackedSeason keeps the stored lastObtainedAt when the obtained set did not
+        // grow — compare it by value instead of assuming both saves landed in one millisecond.
         const plain = await reserveFromStaleRead("kc_plain", 5102, { requireTrackedSeason: true });
         expect(plain.reservation.status).toBe("reserved");
-        expect(plain.after.season).toEqual(plain.read.season);
+        expect(plain.after.season.lastObtainedAt).toBe(plain.current.season.lastObtainedAt);
+        const { lastObtainedAt: _afterLastObtainedAt, ...afterSeasonRest } = plain.after.season;
+        const { lastObtainedAt: _readLastObtainedAt, ...readSeasonRest } = plain.read.season;
+        expect(afterSeasonRest).toEqual(readSeasonRest);
         expect(plain.after.episodes).toEqual(plain.read.episodes);
 
         // There is nothing current to keep for a season that is not tracked: refused, nothing written.
