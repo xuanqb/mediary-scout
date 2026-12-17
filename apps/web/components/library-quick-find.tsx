@@ -8,7 +8,7 @@ import { CalendarClock, CheckCircle2, Clock3, LoaderCircle, Search, Sparkles, Tr
 // drags pg/postgres into the client bundle (see request-state.tsx).
 import { showHref } from "@media-track/workflow/scope";
 import type { InProgressTitle, LibraryWallEntry } from "../lib/title-hub";
-import { tmdbImageUrl } from "../lib/tmdb-image";
+import { tmdbImageUrl } from "../lib/tmdb-image-url";
 
 /** Mirror of page.tsx's workspaceBasePath: "/" is the account's primary drive,
  *  "/w/<id>" a specific drive. Library links must route within the workspace. */
@@ -291,12 +291,13 @@ function InProgressRow({ titles }: { titles: InProgressTitle[] }) {
 }
 
 function InProgressCard({ title }: { title: InProgressTitle }) {
+  const posterSrc = tmdbImageUrl(title.posterPath, "w342");
   return (
     <div className="wall-card is-loading" aria-disabled title="获取中，完成后可进入">
       <span className="wall-poster">
-        {title.posterPath ? (
+        {posterSrc ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={tmdbImageUrl(title.posterPath)} alt="" loading="lazy" />
+          <img src={posterSrc} alt="" loading="lazy" />
         ) : (
           <span className="poster-fallback">{title.title.slice(0, 4)}</span>
         )}
@@ -341,7 +342,7 @@ function PosterCard({ entry, activeStorageId }: { entry: LibraryWallEntry; activ
         },
       ]
     : baseBadges;
-  const posterSrc = entry.posterPath ? tmdbImageUrl(entry.posterPath) : null;
+  const posterSrc = tmdbImageUrl(entry.posterPath, "w342");
 
   return (
     <Link className="wall-card" href={showHref(entry.tmdbId, "library", activeStorageId, entry.type)}>

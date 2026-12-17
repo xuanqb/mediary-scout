@@ -24,6 +24,9 @@ import {
   type JevJudge,
   createTmdbMetadataProvider,
   TMDB_DIRECT_BASE_URL,
+  LocalTmdbImageCache,
+  resolveLocalImageCacheMaxBytes,
+  resolveLocalImageCacheRootDir,
   type TmdbAccess,
   episodeCode,
   FakeResourceProvider,
@@ -1615,6 +1618,27 @@ export async function getAssrtToken(
  *  whole workers.dev zone (#83), and this default is the ONLY metadata channel
  *  for a tokenless user. The workers.dev URL still serves older releases. */
 export const DEFAULT_TMDB_PROXY_BASE_URL = "https://tmdb-proxy.mediaryscout.app";
+
+const globalForImageCache = globalThis as typeof globalThis & {
+  __mediaryLocalTmdbImageCache?: LocalTmdbImageCache;
+};
+
+/** Shared singleton persistent-volume TMDB image cache used by `/api/tmdb-image`
+ *  (direct-first with 10-min GFW cooldown, falling back to `tmdb-proxy` once and
+ *  storing permanently on disk). */
+export function getLocalTmdbImageCache(env: NodeJS.ProcessEnv = process.env): LocalTmdbImageCache {
+  if (!globalForImageCache.__mediaryLocalTmdbImageCache) {
+    const explicit = env.TMDB_IMAGE_BASE_URL?.trim();
+    const proxyBase = (env.TMDB_PROXY_BASE_URL?.trim() || DEFAULT_TMDB_PROXY_BASE_URL).replace(/\/+$/, "");
+    globalForImageCache.__mediaryLocalTmdbImageCache = new LocalTmdbImageCache({
+      rootDir: resolveLocalImageCacheRootDir(env),
+      maxBytes: resolveLocalImageCacheMaxBytes(env),
+      proxyBaseOrigin: proxyBase,
+      ...(explicit ? { explicitImageBaseUrl: explicit } : {}),
+    });
+  }
+  return globalForImageCache.__mediaryLocalTmdbImageCache;
+}
 
 /** Ordered TMDB access channels: user's own key (direct) → env token (direct) →
  *  the proxy Worker (always last, no token — the Worker injects the author's).

@@ -56,6 +56,15 @@ services:
     # the agent then never sees the good 网盘 4K/REMUX resources. See the file header.
     env_file:
       - deploy/pansou.channels.env
+    # Forward optional outbound proxy vars from `.env` so mainland self-hosters who
+    # configure HTTP_PROXY/HTTPS_PROXY give the bundled PanSou container Telegram access too.
+    environment:
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,pansou,postgres,web}
+      http_proxy: ${http_proxy:-${HTTP_PROXY:-}}
+      https_proxy: ${https_proxy:-${HTTPS_PROXY:-}}
+      no_proxy: ${no_proxy:-${NO_PROXY:-localhost,127.0.0.1,pansou,postgres,web}}
     logging: *default-logging
     restart: unless-stopped
 
@@ -92,6 +101,8 @@ services:
       # queue (获取 stuck "排队", category dirs never provisioned). Must be vercel-ai.
       MEDIA_TRACK_AGENT_ADAPTER: vercel-ai
       MEDIA_TRACK_DEMO_SEED: "0"
+      # 本地持久化数据目录（TMDB 图片磁盘缓存等存放在命名卷 mediary-data 中，升级重建不丢）。
+      MEDIA_TRACK_DATA_DIR: /app/data
       # 可观测性:完整有序的 agent 逐步轨迹始终落 agent_steps 表(psql 即可复盘)。
       # 额外把每一步打到 stdout(docker compose logs web)是 OPT-IN —— 它会把工具参数
       # (搜索关键词 / 候选 id / 文件 id)写进容器日志与日志聚合器,默认不开。需要排障时
@@ -101,6 +112,9 @@ services:
     env_file:
       - path: .env
         required: false
+    # 本地持久化数据卷（TMDB 图片磁盘缓存等），升级重建不丢。
+    volumes:
+      - mediary-data:/app/data
     # Host port configurable (WEB_PORT) in case 3000 is taken on the host.
     ports:
       - "${WEB_PORT:-3000}:3000"
@@ -122,3 +136,4 @@ services:
 
 volumes:
   pgdata:
+  mediary-data:

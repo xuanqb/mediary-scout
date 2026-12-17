@@ -36,6 +36,7 @@ export * from "./season-wash-run.js";
 export * from "./jev-client.js";
 export * from "./jev-prefilter-provider.js";
 export * from "./tmdb-provider.js";
+export * from "./local-image-cache.js";
 export * from "./subtitle-provider.js";
 export * from "./storage-115-executor.js";
 export * from "./pan115-cookie-client.js";

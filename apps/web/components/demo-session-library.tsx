@@ -4,7 +4,7 @@ import { Check, LoaderCircle } from "lucide-react";
 import { isDemoModeClient } from "../lib/demo-mode";
 import { demoInProgressLibraryCards } from "../lib/demo-session";
 import { useDemoAcquisitions, useDemoInProgress } from "../lib/use-demo-session";
-import { tmdbImageUrl } from "../lib/tmdb-image";
+import { tmdbImageUrl } from "../lib/tmdb-image-url";
 
 /**
  * Read-only demo: top sections reflecting THIS session's activity (client-only
@@ -40,7 +40,9 @@ function DemoSessionLibraryInner() {
             <h2>获取中 {acquiring.length}</h2>
           </div>
           <div className="poster-row">
-            {acquiring.map((e) => (
+            {acquiring.map((e) => {
+              const posterSrc = tmdbImageUrl(e.posterPath, "w342");
+              return (
               <div
                 className="wall-card is-loading"
                 aria-disabled
@@ -48,9 +50,9 @@ function DemoSessionLibraryInner() {
                 title="获取中，完成后可进入"
               >
                 <span className="wall-poster">
-                  {e.posterPath ? (
+                  {posterSrc ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={tmdbImageUrl(e.posterPath)} alt="" loading="lazy" />
+                    <img src={posterSrc} alt="" loading="lazy" />
                   ) : (
                     <span className="poster-fallback">{e.title.slice(0, 4)}</span>
                   )}
@@ -64,7 +66,8 @@ function DemoSessionLibraryInner() {
                   <span>{e.year} · 正在获取</span>
                 </span>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       ) : null}
@@ -74,12 +77,14 @@ function DemoSessionLibraryInner() {
             <h2>本次演示获取 {entries.length}</h2>
           </div>
           <div className="poster-row">
-            {entries.map((e) => (
+            {entries.map((e) => {
+              const posterSrc = tmdbImageUrl(e.posterPath, "w342");
+              return (
           <div className="wall-card" key={`${e.type}_${e.tmdbId}`} title="本次演示获取（仅本次浏览）">
             <span className="wall-poster">
-              {e.posterPath ? (
+              {posterSrc ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={tmdbImageUrl(e.posterPath)} alt="" loading="lazy" />
+                <img src={posterSrc} alt="" loading="lazy" />
               ) : (
                 <span className="poster-fallback">{e.title.slice(0, 4)}</span>
               )}
@@ -94,7 +99,8 @@ function DemoSessionLibraryInner() {
               <span>{e.year} · 已获取</span>
             </span>
           </div>
-        ))}
+              );
+        })}
           </div>
         </div>
       ) : null}

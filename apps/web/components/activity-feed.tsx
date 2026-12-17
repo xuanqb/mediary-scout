@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, ChevronDown, ChevronRight, Clock3, Loader2, RotateCcw, TriangleAlert, X } from "lucide-react";
 import { showHref } from "@media-track/workflow/scope";
-import { tmdbImageUrl } from "../lib/tmdb-image";
+import { tmdbImageUrl } from "../lib/tmdb-image-url";
 import type {
   ActivityActiveRun,
   ActivityCompletedItem,
@@ -135,9 +135,10 @@ export function ActivityFeed() {
 }
 
 function poster(posterPath: string | null, title: string, tone: string) {
-  return posterPath ? (
+  const src = tmdbImageUrl(posterPath, "w342");
+  return src ? (
     // eslint-disable-next-line @next/next/no-img-element
-    <img className="act-poster" src={tmdbImageUrl(posterPath)} alt="" loading="lazy" />
+    <img className="act-poster" src={src} alt="" loading="lazy" />
   ) : (
     <span className={`act-poster act-poster-fallback tone-${tone}`}>{title.slice(0, 2)}</span>
   );

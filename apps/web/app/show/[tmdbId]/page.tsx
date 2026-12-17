@@ -23,7 +23,7 @@ import { LibraryCategorySelect } from "../../../components/library-category-sele
 import { AgentMemoryNotes } from "../../../components/agent-memory-panel";
 import { UserMessageThread } from "../../../components/user-message-thread";
 import { isDemoMode } from "../../../lib/demo-mode";
-import { tmdbImageUrl } from "../../../lib/tmdb-image";
+import { tmdbImageUrl } from "../../../lib/tmdb-image-url";
 import type { DemoAcquisitionEntry } from "../../../lib/demo-session";
 import {
   getDetailView,
@@ -200,6 +200,8 @@ function TvHub({
         ? `第 ${washSeasonNumbers.join("、")} 季洗版中，播完后会统一更换；如需现在换请先取消洗版。`
         : `第 ${washSeasonNumbers.join("、")} 季洗版中，播完后会统一更换（这几季暂停换源留言）。`
       : null;
+  const tvBackdropSrc = tmdbImageUrl(view.backdropPath, "w1280");
+  const tvPosterSrc = tmdbImageUrl(view.posterPath, "w342");
   return (
     <AcquisitionLockProvider>
     <SwapKeepProvider key={`tv:${view.tmdbId}:${storageId ?? ""}`}>
@@ -207,20 +209,20 @@ function TvHub({
     <section className="title-hub title-hub-immersive">
       {/* Backdrop clipped to hub-hero only — seasons stay on plain page bg. */}
       <div className="hub-hero">
-        {view.backdropPath ? (
+        {tvBackdropSrc ? (
           <div
             className="hub-backdrop"
-            style={{ backgroundImage: `url(${tmdbImageUrl(view.backdropPath, "w500")})` }}
+            style={{ backgroundImage: `url(${tvBackdropSrc})` }}
             aria-hidden
           />
         ) : null}
         <BackLink label={backLabel} fallbackHref={backHref} />
       <header className="hub-header">
         <div className="hub-poster">
-          {view.posterPath ? (
+          {tvPosterSrc ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={tmdbImageUrl(view.posterPath)}
+              src={tvPosterSrc}
               alt={`${view.title} 海报`}
             />
           ) : (
@@ -361,6 +363,8 @@ function MovieHub({
   }
   chips.push({ label: "类型", value: "电影" });
 
+  const movieBackdropSrc = tmdbImageUrl(view.backdropPath, "w1280");
+  const moviePosterSrc = tmdbImageUrl(view.posterPath, "w342");
   return (
     <AcquisitionLockProvider>
     <SwapKeepProvider key={`movie:${view.tmdbId}:${storageId ?? ""}`}>
@@ -368,19 +372,19 @@ function MovieHub({
       <section className="title-hub title-hub-immersive">
         {/* Backdrop lives inside hub-hero only — must NOT cover synopsis body. */}
         <div className="hub-hero">
-          {view.backdropPath ? (
+          {movieBackdropSrc ? (
             <div
               className="hub-backdrop"
-              style={{ backgroundImage: `url(${tmdbImageUrl(view.backdropPath, "w500")})` }}
+              style={{ backgroundImage: `url(${movieBackdropSrc})` }}
               aria-hidden
             />
           ) : null}
           <BackLink label={backLabel} fallbackHref={backHref} />
           <header className="hub-header">
             <div className="hub-poster">
-              {view.posterPath ? (
+              {moviePosterSrc ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={tmdbImageUrl(view.posterPath)} alt={`${view.title} 海报`} />
+                <img src={moviePosterSrc} alt={`${view.title} 海报`} />
               ) : (
                 <span className="poster-fallback">{view.title.slice(0, 4)}</span>
               )}

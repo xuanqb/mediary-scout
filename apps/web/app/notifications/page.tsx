@@ -23,7 +23,7 @@ import { NotificationsSeenMarker } from "../../components/notifications-seen-mar
 import { DemoSessionNotifications } from "../../components/demo-session-notifications";
 import { AppSidebar } from "../../components/app-sidebar";
 import { GitHubNameplate } from "../../components/github-nameplate";
-import { tmdbImageUrl } from "../../lib/tmdb-image";
+import { tmdbImageUrl } from "../../lib/tmdb-image-url";
 import {
   ensureDemoSeeded,
   getCurrentAccountId,
@@ -268,7 +268,7 @@ function NotificationCard({
   // The same TMDB poster the push uses — a small thumbnail turns the row into a
   // proper media card (parity with the WeChat/Bark notification).
   const posterPath = report.posterPath ?? fallbackPoster;
-  const posterUrl = posterPath ? tmdbImageUrl(posterPath) : null;
+  const posterUrl = tmdbImageUrl(posterPath, "w342");
 
   return (
     <article className={`feed-card${posterUrl ? " has-poster" : ""}`} data-created-at={notification.createdAt}>

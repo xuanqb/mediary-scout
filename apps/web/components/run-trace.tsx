@@ -12,7 +12,7 @@ import {
   Loader2,
   Search,
 } from "lucide-react";
-import { tmdbImageUrl } from "../lib/tmdb-image";
+import { tmdbImageUrl } from "../lib/tmdb-image-url";
 import type {
   RunTrace,
   RunTraceCandidate,
@@ -150,15 +150,16 @@ function TraceBody({ trace, backHref }: { trace: RunTrace; backHref: string }) {
   const duration = durationText(trace.run.startedAt, trace.run.finishedAt);
   const diagnosis = runDiagnostics(trace);
   const active = trace.run.status === "queued" || trace.run.status === "running";
+  const posterSrc = tmdbImageUrl(trace.title.posterPath, "w342");
 
   return (
     <div className="trace">
       <BackLink href={backHref} />
 
       <section className="trace-head">
-        {trace.title.posterPath ? (
+        {posterSrc ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img className="trace-poster" src={tmdbImageUrl(trace.title.posterPath)} alt="" />
+          <img className="trace-poster" src={posterSrc} alt="" />
         ) : (
           <span className="trace-poster trace-poster-fallback">{trace.title.name.slice(0, 2)}</span>
         )}

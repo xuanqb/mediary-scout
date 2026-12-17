@@ -11,7 +11,7 @@ import { RememberQuery } from "../components/search-memory";
 import { SearchForm } from "../components/search-form";
 import { SeasonRequestMenu } from "../components/season-request-menu";
 import { GitHubNameplate } from "../components/github-nameplate";
-import { tmdbImageUrl } from "../lib/tmdb-image";
+import { tmdbImageUrl } from "../lib/tmdb-image-url";
 import { getSearchView } from "../lib/search-page";
 import { getInProgressTitles, getLibraryWall } from "../lib/title-hub";
 import {
@@ -351,12 +351,13 @@ function CandidateCard({
   const untrackedSeasons = candidate.seasonNumbers.filter(
     (seasonNumber) => !trackedSet.has(seasonNumber),
   );
+  const posterSrc = tmdbImageUrl(candidate.posterPath, "w342");
   return (
     <article className="candidate-card">
       <Link className="candidate-poster" href={showHref(candidate.tmdbId, "search", storageId, candidate.mediaType)} aria-hidden tabIndex={-1}>
-        {candidate.posterPath ? (
+        {posterSrc ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={tmdbImageUrl(candidate.posterPath)} alt="" loading="lazy" />
+          <img src={posterSrc} alt="" loading="lazy" />
         ) : (
           <span>{candidate.title.slice(0, 4)}</span>
         )}
