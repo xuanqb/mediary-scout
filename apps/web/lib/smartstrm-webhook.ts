@@ -1,5 +1,14 @@
 import type { LibraryCategory, NotificationReport } from "@media-track/workflow";
 import { getWorkflowRepository, refreshEmbyForAccount, resolveLandedStoragePath } from "./workflow-runtime";
+import {
+  LIBRARY_CATEGORIES,
+  categoryDirNameOf,
+  deriveSmartStrmTaskName,
+  libraryDirNamesFromPayload,
+  withLibraryDirNames,
+  type LibraryDirNames,
+  type SmartStrmTaskNames,
+} from "./smartstrm-task-name";
 
 /**
  * SmartStrm automation: a run that actually landed files pokes an EXTERNAL
@@ -18,17 +27,13 @@ export const SMARTSTRM_DELIVERIES_SETTING_KEY = "smartstrm_deliveries";
 /** When the next post-.strm Emby library scan is due (ISO). Restart-safe. */
 export const SMARTSTRM_EMBY_REFRESH_SETTING_KEY = "smartstrm_emby_refresh_at";
 
-export type SmartStrmTaskNames = Record<LibraryCategory, string>;
-
 export interface SmartStrmConfig {
   enabled: boolean;
-  /** SmartStrm webhook URL (`.../webhook/<token>`). */
+  /** SmartStrm webhook URL (`.../webhook/<token>`). The single global address. */
   url: string;
   /** Forwarded verbatim as the `authorization` header (the one SmartStrm/its
    *  gateway actually checks). Blank → no header. */
   authorization: string;
-  /** SmartStrm task name per shelf. Blank → that shelf is not triggered. */
-  taskNames: SmartStrmTaskNames;
   /** Quiet window: wait this long after the last landing for the same directory. */
   quietSeconds: number;
   /** Hard cap on debounce: send at most this long after the first landing. */
@@ -48,7 +53,6 @@ export const DEFAULT_SMARTSTRM_CONFIG: SmartStrmConfig = {
   enabled: false,
   url: "",
   authorization: "",
-  taskNames: { movies: "电影", tv: "电视剧", variety: "综艺", anime: "动漫" },
   quietSeconds: 15,
   maxWaitSeconds: 120,
   retries: 3,
@@ -76,10 +80,7 @@ function boolValue(value: unknown, fallback: boolean): boolean {
 }
 
 export function parseSmartStrmConfig(raw: string | null | undefined): SmartStrmConfig {
-  const base: SmartStrmConfig = {
-    ...DEFAULT_SMARTSTRM_CONFIG,
-    taskNames: { ...DEFAULT_SMARTSTRM_CONFIG.taskNames },
-  };
+  const base: SmartStrmConfig = { ...DEFAULT_SMARTSTRM_CONFIG };
   if (!raw) return base;
   let parsed: Record<string, unknown>;
   try {
@@ -89,22 +90,12 @@ export function parseSmartStrmConfig(raw: string | null | undefined): SmartStrmC
   } catch {
     return base;
   }
-  const taskNamesInput =
-    parsed.taskNames && typeof parsed.taskNames === "object"
-      ? (parsed.taskNames as Record<string, unknown>)
-      : {};
-  const taskNames = { ...base.taskNames };
-  for (const key of ["movies", "tv", "variety", "anime"] as const) {
-    const value = taskNamesInput[key];
-    if (typeof value === "string") taskNames[key] = value.trim();
-  }
   const quietSeconds = intInRange(parsed.quietSeconds, base.quietSeconds, 1, MAX_QUIET_SECONDS);
   return {
     enabled: boolValue(parsed.enabled, base.enabled),
     url: typeof parsed.url === "string" ? parsed.url.trim() : base.url,
     authorization:
       typeof parsed.authorization === "string" ? parsed.authorization.trim() : base.authorization,
-    taskNames,
     quietSeconds,
     maxWaitSeconds: Math.max(
       quietSeconds,
@@ -123,9 +114,102 @@ export function parseSmartStrmConfig(raw: string | null | undefined): SmartStrmC
   };
 }
 
+interface LegacyTaskNames {
+  hadKey: boolean;
+  taskNames: SmartStrmTaskNames;
+}
+
+/** Before 2026-12-17 the four task names lived on the global SmartStrm config.
+ *  They now live per drive × shelf; this detects the legacy shape so it can be
+ *  copied to the drives that had triggering switched on, once. */
+function legacyTaskNamesOf(raw: string | null | undefined): LegacyTaskNames {
+  const empty: LegacyTaskNames = { hadKey: false, taskNames: {} };
+  if (!raw) return empty;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return empty;
+  }
+  if (!parsed || typeof parsed !== "object") return empty;
+  const source = parsed as Record<string, unknown>;
+  if (!("taskNames" in source)) return empty;
+  const taskNames: SmartStrmTaskNames = {};
+  const input = source.taskNames;
+  if (input && typeof input === "object") {
+    for (const category of LIBRARY_CATEGORIES) {
+      const value = (input as Record<string, unknown>)[category];
+      if (typeof value === "string" && value.trim()) taskNames[category] = value.trim();
+    }
+  }
+  return { hadKey: true, taskNames };
+}
+
+async function migrateLegacyTaskNames(
+  accountId: string,
+  legacy: SmartStrmTaskNames,
+): Promise<void> {
+  const repository = getWorkflowRepository();
+  if (
+    typeof repository.listConnectedStorages !== "function" ||
+    typeof repository.upsertConnectedStorage !== "function"
+  ) {
+    return;
+  }
+  if (Object.keys(legacy).length === 0) return;
+  const drives = await repository.listConnectedStorages(accountId);
+  for (const drive of drives) {
+    const names = libraryDirNamesFromPayload(drive.payload);
+    if (names.smartStrm !== true) continue;
+    const taskNames: SmartStrmTaskNames = { ...(names.taskNames ?? {}) };
+    let changed = false;
+    for (const category of LIBRARY_CATEGORIES) {
+      const value = legacy[category];
+      if (!value || taskNames[category]) continue;
+      // Equal to the new derived default → leave blank so it keeps following.
+      const derived = deriveSmartStrmTaskName(names.mountPrefix, categoryDirNameOf(names, category));
+      if (value === derived) continue;
+      taskNames[category] = value;
+      changed = true;
+    }
+    if (!changed) continue;
+    const next: LibraryDirNames = { ...names, taskNames };
+    await repository.upsertConnectedStorage({
+      id: drive.id,
+      accountId,
+      provider: drive.provider,
+      providerUid: drive.providerUid,
+      label: drive.label,
+      payload: withLibraryDirNames(drive.payload, next),
+      rootCid: drive.rootCid,
+      moviesCid: drive.moviesCid,
+      tvCid: drive.tvCid,
+      varietyCid: drive.varietyCid,
+      animeCid: drive.animeCid,
+      createdAt: drive.createdAt,
+    });
+  }
+}
+
 export async function readSmartStrmConfig(accountId: string): Promise<SmartStrmConfig> {
-  const raw = await getWorkflowRepository().getAccountSetting(accountId, SMARTSTRM_CONFIG_SETTING_KEY);
-  return parseSmartStrmConfig(raw);
+  const repository = getWorkflowRepository();
+  const raw = await repository.getAccountSetting(accountId, SMARTSTRM_CONFIG_SETTING_KEY);
+  const config = parseSmartStrmConfig(raw);
+  const legacy = legacyTaskNamesOf(raw);
+  if (legacy.hadKey) {
+    try {
+      await migrateLegacyTaskNames(accountId, legacy.taskNames);
+    } catch (error) {
+      // Keep the legacy raw so the migration is retried on the next read.
+      console.warn(
+        `[smartstrm] legacy task-name migration failed for ${accountId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return config;
+    }
+    // Strip the obsolete key so the migration runs only once.
+    await repository.setAccountSetting(accountId, SMARTSTRM_CONFIG_SETTING_KEY, JSON.stringify(config));
+  }
+  return config;
 }
 
 export async function saveSmartStrmConfig(
@@ -305,8 +389,6 @@ export async function enqueueSmartStrmForLandings(input: {
       if (report.landed !== true) continue;
       if (!report.tmdbId) continue;
       const category = categoryOf(report);
-      const taskName = config.taskNames[category];
-      if (!taskName) continue;
       const storageIds =
         report.landedStorageIds && report.landedStorageIds.length > 0
           ? report.landedStorageIds
@@ -314,8 +396,8 @@ export async function enqueueSmartStrmForLandings(input: {
             ? [entry.connectedStorageId]
             : [];
       for (const storageId of new Set(storageIds)) {
-        // Null = this drive did not opt in (or has no SmartStrm mount).
-        const storagePath = await resolveLandedStoragePath({
+        // Null = this drive did not opt in to SmartStrm triggering.
+        const target = await resolveLandedStoragePath({
           accountId: input.accountId,
           storageId,
           category,
@@ -323,7 +405,8 @@ export async function enqueueSmartStrmForLandings(input: {
           year: report.year ?? null,
           tmdbId: report.tmdbId,
         });
-        if (!storagePath) continue;
+        if (!target) continue;
+        const { storagePath, taskName } = target;
         const existing = pending.find((task) => task.storagePath === storagePath);
         const quietUntil = now + config.quietSeconds * 1000;
         if (existing) {

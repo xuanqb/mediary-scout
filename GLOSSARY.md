@@ -97,8 +97,12 @@ _Avoid_: 定时任务、监控
 _Avoid_: Webhook、事件
 
 **SmartStrm Trigger（自动入库触发）**：
-某块网盘上的 `Landed` 事实所触发的对外调用：按该盘的挂载前缀拼出标题文件夹路径，请外部 SmartStrm 生成 `.strm`。是否触发由**盘级开关**决定，与是否填了挂载前缀无关（前缀留空表示该盘挂在 SmartStrm/AList 的根目录）。
+某块网盘上的 `Landed` 事实所触发的对外调用：按该盘的挂载前缀与媒体目录拼出标题文件夹路径，用该盘该分类的 **SmartStrm Task Name** 请外部 SmartStrm 生成 `.strm`。是否触发由**盘级开关**决定，与是否填了挂载前缀无关（前缀留空表示该盘挂在 SmartStrm/AList 的根目录）；全局只有一个 SmartStrm 地址。
 _Avoid_: 同步、入库、扫描
+
+**SmartStrm Task Name（任务名）**：
+巡影触发 SmartStrm 时指定的、SmartStrm 里已存在的任务名字，按「网盘 × 分类」配置，缺省为 `挂载前缀_分类目录名`（如 `quark_电影`）；留空即用缺省，不从 SmartStrm 自动读取。
+_Avoid_: 任务、任务标识
 
 **Emby Rescan（补扫）**：
 `.strm` 生成之后，为让 Emby 发现新文件而补做的一次库扫描。它不改变任何 `Obtained` 判断，只是让 Emby 追上已经落盘的事实。

@@ -717,6 +717,21 @@ describe("normalizeLibraryDirNames（每盘目录名）", () => {
   it("只有分隔符的根目录回落默认（不写账号根）", () => {
     expect(normalizeLibraryDirNames({ rootName: " / " })).toEqual({});
   });
+
+  it("保留非空的 SmartStrm 任务名覆盖，去掉空白项", () => {
+    expect(
+      normalizeLibraryDirNames({
+        taskNames: { movies: " 夸克电影 ", tv: "   ", variety: "夸克综艺" },
+      }),
+    ).toEqual({ taskNames: { movies: "夸克电影", variety: "夸克综艺" } });
+  });
+
+  it("拒绝含换行/制表符或过长的任务名", () => {
+    expect(() => normalizeLibraryDirNames({ taskNames: { movies: "a\nb" } })).toThrow("换行");
+    expect(() => normalizeLibraryDirNames({ taskNames: { movies: "x".repeat(129) } })).toThrow(
+      "128",
+    );
+  });
 });
 
 describe("getPatrolConcurrency", () => {

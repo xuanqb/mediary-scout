@@ -975,7 +975,8 @@ async function SmartStrmSection() {
             SmartStrm 自动入库
           </h2>
           <p className="panel-note">
-            巡影把文件落盘后调用 SmartStrm 生成 .strm，并在投递成功后补扫一次 Emby 库；只对勾选了该开关的网盘生效
+            巡影把文件落盘后调用 SmartStrm 生成 .strm，并在投递成功后补扫一次 Emby 库；这里是唯一的 SmartStrm
+            地址，每块网盘的任务名在网盘卡的「媒体库目录」里配置
           </p>
         </div>
       </div>

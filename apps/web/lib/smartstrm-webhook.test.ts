@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { repo, resolveLandedStoragePath, refreshEmbyForAccount } = vi.hoisted(() => {
   const settings = new Map<string, string>();
+  const storages: Array<Record<string, unknown>> = [];
   return {
     repo: {
       settings,
+      storages,
       async getAccountSetting(accountId: string, key: string) {
         return settings.get(`${accountId}:${key}`) ?? null;
       },
@@ -14,8 +16,23 @@ const { repo, resolveLandedStoragePath, refreshEmbyForAccount } = vi.hoisted(() 
       async listAccounts() {
         return [{ id: "acct" }];
       },
+      async listConnectedStorages(accountId: string) {
+        return storages.filter((row) => row.accountId === accountId);
+      },
+      async upsertConnectedStorage(row: Record<string, unknown>) {
+        const index = storages.findIndex(
+          (item) => item.provider === row.provider && item.providerUid === row.providerUid,
+        );
+        if (index >= 0) storages[index] = row;
+        else storages.push(row);
+      },
     },
-    resolveLandedStoragePath: vi.fn(async (..._args: unknown[]): Promise<string | null> => "/quark/影视/电影/示例影片 (2026) {tmdb-1}"),
+    resolveLandedStoragePath: vi.fn(
+      async (..._args: unknown[]): Promise<{ storagePath: string; taskName: string } | null> => ({
+        storagePath: "/quark/影视/电影/示例影片 (2026) {tmdb-1}",
+        taskName: "quark_电影",
+      }),
+    ),
     refreshEmbyForAccount: vi.fn(async (_accountId: string) => undefined),
   };
 });
@@ -35,6 +52,7 @@ import {
   enqueueSmartStrmForLandings,
   flushDueSmartStrmWebhooks,
   parseSmartStrmConfig,
+  readSmartStrmConfig,
   readSmartStrmDeliveries,
   testSmartStrmWebhook,
 } from "./smartstrm-webhook";
@@ -73,8 +91,12 @@ const report = {
 
 beforeEach(() => {
   repo.settings.clear();
+  repo.storages.length = 0;
   resolveLandedStoragePath.mockReset();
-  resolveLandedStoragePath.mockResolvedValue("/quark/影视/电影/示例影片 (2026) {tmdb-1}");
+  resolveLandedStoragePath.mockResolvedValue({
+    storagePath: "/quark/影视/电影/示例影片 (2026) {tmdb-1}",
+    taskName: "quark_电影",
+  });
   refreshEmbyForAccount.mockReset();
   refreshEmbyForAccount.mockResolvedValue(undefined);
 });
@@ -94,7 +116,6 @@ describe("parseSmartStrmConfig", () => {
       retries: 3,
       incremental: true,
       dirTimeCheck: false,
-      taskNames: { movies: "电影", tv: "电视剧", variety: "综艺", anime: "动漫" },
     });
     expect(parseSmartStrmConfig("not json").enabled).toBe(false);
   });
@@ -108,11 +129,87 @@ describe("parseSmartStrmConfig", () => {
     expect(config.retries).toBe(10);
   });
 
-  it("keeps per-shelf task names, trimming blanks", () => {
-    const config = parseSmartStrmConfig(JSON.stringify({ taskNames: { tv: "  剧集任务 ", anime: "" } }));
-    expect(config.taskNames.tv).toBe("剧集任务");
-    expect(config.taskNames.anime).toBe("");
-    expect(config.taskNames.movies).toBe("电影");
+  it("ignores the obsolete global taskNames key", () => {
+    const config = parseSmartStrmConfig(JSON.stringify({ taskNames: { tv: "剧集任务" } }));
+    expect("taskNames" in config).toBe(false);
+  });
+});
+
+describe("readSmartStrmConfig legacy task-name migration", () => {
+  function drive(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "drive-quark",
+      accountId: "acct",
+      provider: "quark",
+      providerUid: "uid-1",
+      label: "夸克",
+      payload: {
+        cookie: "c",
+        libraryDirs: { smartStrm: true, mountPrefix: "/quark" },
+      },
+      rootCid: "r",
+      moviesCid: "m",
+      tvCid: "t",
+      varietyCid: "v",
+      animeCid: "a",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      ...overrides,
+    };
+  }
+
+  it("copies legacy global names onto enabled drives once and strips the old key", async () => {
+    repo.settings.set(
+      `acct:${SMARTSTRM_CONFIG_SETTING_KEY}`,
+      JSON.stringify({
+        enabled: true,
+        url: "http://smartstrm/webhook/t",
+        taskNames: { movies: "夸克电影", tv: "夸克剧集", variety: "综艺", anime: "" },
+      }),
+    );
+    repo.storages.push(
+      drive(),
+      drive({
+        id: "drive-115",
+        provider: "pan115",
+        providerUid: "uid-2",
+        payload: { cookie: "c", libraryDirs: { smartStrm: false, mountPrefix: "/115" } },
+      }),
+    );
+
+    const config = await readSmartStrmConfig("acct");
+
+    expect(config.url).toBe("http://smartstrm/webhook/t");
+    // Enabled drive got explicit overrides (variety 综艺 differs from derived quark_综艺).
+    expect(
+      (repo.storages[0]!.payload as { libraryDirs: { taskNames?: Record<string, string> } })
+        .libraryDirs.taskNames,
+    ).toEqual({ movies: "夸克电影", tv: "夸克剧集", variety: "综艺" });
+    // Disabled drive untouched.
+    expect(
+      (repo.storages[1]!.payload as { libraryDirs: { taskNames?: unknown } }).libraryDirs.taskNames,
+    ).toBeUndefined();
+    // Legacy key stripped so it only migrates once.
+    const saved = JSON.parse(repo.settings.get(`acct:${SMARTSTRM_CONFIG_SETTING_KEY}`) ?? "{}");
+    expect("taskNames" in saved).toBe(false);
+  });
+
+  it("leaves legacy names equal to the derived default blank", async () => {
+    repo.settings.set(
+      `acct:${SMARTSTRM_CONFIG_SETTING_KEY}`,
+      JSON.stringify({
+        enabled: true,
+        url: "http://smartstrm/webhook/t",
+        taskNames: { movies: "quark_电影", tv: "剧集" },
+      }),
+    );
+    repo.storages.push(drive());
+
+    await readSmartStrmConfig("acct");
+
+    expect(
+      (repo.storages[0]!.payload as { libraryDirs: { taskNames?: Record<string, string> } })
+        .libraryDirs.taskNames,
+    ).toEqual({ tv: "剧集" });
   });
 });
 
@@ -208,7 +305,7 @@ describe("enqueueSmartStrmForLandings", () => {
     let pending = readPending();
     expect(pending).toHaveLength(1);
     expect(pending[0]!.dueAt).toBe("2026-11-04T10:00:15.000Z");
-    expect(pending[0]!.taskName).toBe("电影");
+    expect(pending[0]!.taskName).toBe("quark_电影");
 
     vi.setSystemTime(new Date("2026-11-04T10:00:05.000Z"));
     await enqueueSmartStrmForLandings({
@@ -241,7 +338,7 @@ describe("enqueueSmartStrmForLandings", () => {
     expect(repo.settings.get(`acct:${SMARTSTRM_PENDING_SETTING_KEY}`)).toBeUndefined();
   });
 
-  it("skips a drive with no SmartStrm mount prefix", async () => {
+  it("skips a drive that has not opted in to SmartStrm triggering", async () => {
     saveConfig();
     resolveLandedStoragePath.mockResolvedValue(null);
     await enqueueSmartStrmForLandings({
@@ -255,8 +352,11 @@ describe("enqueueSmartStrmForLandings", () => {
     saveConfig();
     resolveLandedStoragePath.mockImplementation(async (args: unknown) => {
       const { storageId } = args as { storageId: string };
-      if (storageId === "drive-115") return null; // 没有挂载前缀 → 不触发
-      return "/quark/影视/电视剧/示例剧 (2026) {tmdb-2}";
+      if (storageId === "drive-115") return null; // 未勾选触发 → 不触发
+      return {
+        storagePath: "/quark/影视/电视剧/示例剧 (2026) {tmdb-2}",
+        taskName: "quark_电视剧",
+      };
     });
     await enqueueSmartStrmForLandings({
       accountId: "acct",
@@ -277,17 +377,32 @@ describe("enqueueSmartStrmForLandings", () => {
     const pending = readPending();
     expect(pending).toHaveLength(1);
     expect(pending[0]!.storageId).toBe("drive-quark");
-    expect(pending[0]!.taskName).toBe("电视剧");
+    expect(pending[0]!.taskName).toBe("quark_电视剧");
     expect(pending[0]!.storagePath).toBe("/quark/影视/电视剧/示例剧 (2026) {tmdb-2}");
   });
 
-  it("does not queue a shelf whose task name is blank", async () => {
-    saveConfig({ taskNames: { movies: "" } });
+  it("queues each landed drive with its own task name", async () => {
+    saveConfig();
+    resolveLandedStoragePath.mockImplementation(async (args: unknown) => {
+      const { storageId } = args as { storageId: string };
+      return storageId === "drive-115"
+        ? { storagePath: "/115/影视/电影/示例影片 (2026) {tmdb-1}", taskName: "115_电影" }
+        : { storagePath: "/quark/影视/电影/示例影片 (2026) {tmdb-1}", taskName: "夸克电影" };
+    });
     await enqueueSmartStrmForLandings({
       accountId: "acct",
-      entries: [{ connectedStorageId: "drive-1", report }],
+      entries: [
+        {
+          connectedStorageId: null,
+          report: { ...report, landedStorageIds: ["drive-115", "drive-quark"] },
+        },
+      ],
     });
-    expect(repo.settings.get(`acct:${SMARTSTRM_PENDING_SETTING_KEY}`)).toBeUndefined();
+    const pending = readPending();
+    expect(pending.map((task) => [task.storageId, task.taskName])).toEqual([
+      ["drive-115", "115_电影"],
+      ["drive-quark", "夸克电影"],
+    ]);
   });
 });
 

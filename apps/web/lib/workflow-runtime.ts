@@ -124,6 +124,28 @@ import { seedDemoWorkflowRepository } from "./demo-workflow";
 import { resolveRegistration, deriveBootstrapState, canManageAccounts } from "./account-bootstrap";
 import { isDemoMode } from "./demo-mode";
 import {
+  CATEGORY_DIR_KEY,
+  DEFAULT_LIBRARY_DIR_NAMES,
+  LIBRARY_CATEGORIES,
+  categoryDirNameOf,
+  deriveSmartStrmTaskName,
+  effectiveSmartStrmTaskName,
+  libraryDirNamesFromPayload,
+  withLibraryDirNames,
+  type LibraryDirNames,
+  type SmartStrmTaskNames,
+} from "./smartstrm-task-name";
+
+export {
+  DEFAULT_LIBRARY_DIR_NAMES,
+  categoryDirNameOf,
+  deriveSmartStrmTaskName,
+  effectiveSmartStrmTaskName,
+  libraryDirNamesFromPayload,
+  withLibraryDirNames,
+} from "./smartstrm-task-name";
+export type { LibraryDirNames, SmartStrmTaskNames } from "./smartstrm-task-name";
+import {
   DEFAULT_EMBY_LIBRARY_NAMES,
   EmbyUnavailableError,
   episodesInEmby,
@@ -2780,61 +2802,14 @@ interface AccountStorageCredentials {
   animeCid: string | null;
 }
 
-/** Per-drive media tree layout, persisted in `payload.libraryDirs`. Blank names
- *  fall back to the defaults (影视 / 电影 / 电视剧 / 综艺 / 动漫). */
-export interface LibraryDirNames {
-  rootName?: string;
-  moviesName?: string;
-  tvName?: string;
-  varietyName?: string;
-  animeName?: string;
-  /** Where this drive is mounted inside SmartStrm (e.g. `/quark`). Blank → the
-   *  drive's root (some AList setups mount at `/`). Only used to build paths. */
-  mountPrefix?: string;
-  /** Whether this drive's landings trigger SmartStrm. Absent/false → never. */
-  smartStrm?: boolean;
-}
-
-/** The four-shelf names used when a drive has no custom layout. */
-export const DEFAULT_LIBRARY_DIR_NAMES = {
-  rootName: "影视",
-  moviesName: "电影",
-  tvName: "电视剧",
-  varietyName: "综艺",
-  animeName: "动漫",
-} as const;
-
-function libraryDirNamesFromPayload(payload: unknown): LibraryDirNames {
-  const raw = (payload as { libraryDirs?: unknown } | null)?.libraryDirs;
-  if (!raw || typeof raw !== "object") return {};
-  const source = raw as Record<string, unknown>;
-  const names: LibraryDirNames = {};
-  for (const key of [
-    "rootName",
-    "moviesName",
-    "tvName",
-    "varietyName",
-    "animeName",
-    "mountPrefix",
-  ] as const) {
-    const value = source[key];
-    if (typeof value === "string" && value.trim()) names[key] = value.trim();
-  }
-  if (source.smartStrm === true) names.smartStrm = true;
-  return names;
-}
-
-function withLibraryDirNames(payload: unknown, names: LibraryDirNames): unknown {
-  const base = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
-  return { ...base, libraryDirs: names };
-}
-
 const LIBRARY_DIR_NAME_MAX = 64;
+const SMARTSTRM_TASK_NAME_MAX = 128;
 
 /** Trim user-supplied names and reject path separators — each category value is
  *  a single directory segment under the drive's media root. The root alone may
  *  be a relative multi-segment path (`影音/影视`): each segment becomes a nested
- *  folder. Blanks fall back to defaults. */
+ *  folder. Blanks fall back to defaults. Task names are optional overrides:
+ *  blank → derived default (`挂载前缀_分类目录名`). */
 export function normalizeLibraryDirNames(input: LibraryDirNames): LibraryDirNames {
   const names: LibraryDirNames = {};
   for (const key of ["moviesName", "tvName", "varietyName", "animeName"] as const) {
@@ -2878,12 +2853,35 @@ export function normalizeLibraryDirNames(input: LibraryDirNames): LibraryDirName
     names.mountPrefix = normalized === "/" ? "" : normalized;
   }
   if (input.smartStrm === true) names.smartStrm = true;
+  // Task names are SmartStrm-side identifiers: free text (spaces/CJK allowed),
+  // just trimmed and bounded. Blank entries are omitted → derived default.
+  const taskNamesInput = input.taskNames;
+  if (taskNamesInput && typeof taskNamesInput === "object") {
+    const taskNames: SmartStrmTaskNames = {};
+    for (const category of LIBRARY_CATEGORIES) {
+      const raw = taskNamesInput[category];
+      if (typeof raw !== "string") continue;
+      const value = raw.trim();
+      if (!value) continue;
+      if (/[\r\n\t]/.test(value)) {
+        throw new Error("SmartStrm 任务名不能包含换行或制表符。");
+      }
+      if (value.length > SMARTSTRM_TASK_NAME_MAX) {
+        throw new Error(`SmartStrm 任务名不能超过 ${SMARTSTRM_TASK_NAME_MAX} 个字符。`);
+      }
+      taskNames[category] = value;
+    }
+    if (Object.keys(taskNames).length > 0) names.taskNames = taskNames;
+  }
   return names;
 }
 
-/** Settings「媒体库目录」: re-resolve/create this drive's four shelf directories
- *  under the new names and persist both the CIDs and the chosen layout. Existing
- *  tracked seasons keep their stored directory ids, so old episodes are not moved. */
+/** Settings「媒体库目录」: persist this drive's media tree layout, SmartStrm
+ *  trigger switch and task-name overrides. Only re-resolves/creates the shelf
+ *  directories when a directory name or the mount prefix changed (or a CID is
+ *  missing); saving task names alone never touches the drive credentials.
+ *  Existing tracked seasons keep their stored directory ids, so old episodes
+ *  are not moved. */
 export async function saveDriveLibraryDirs(input: {
   storageId: string;
   dirs: LibraryDirNames;
@@ -2896,12 +2894,51 @@ export async function saveDriveLibraryDirs(input: {
   if (!drive) {
     throw new Error("网盘不存在或不属于当前账号。");
   }
-  const cookie = extractStorageCookie(drive.payload);
-  if (!cookie) {
-    throw new Error("该网盘缺少登录凭证，请重新绑定后再试。");
+  const previous = libraryDirNamesFromPayload(drive.payload);
+  const normalized = normalizeLibraryDirNames(input.dirs);
+
+  // Default-follow: an explicit task name equal to the old or new derived
+  // default is not stored as an override, so renaming the mount prefix / shelf
+  // directory moves an untouched default along with it.
+  const taskNames: SmartStrmTaskNames = {};
+  for (const category of LIBRARY_CATEGORIES) {
+    const raw = normalized.taskNames?.[category];
+    if (!raw) continue;
+    const oldDefault = deriveSmartStrmTaskName(
+      previous.mountPrefix,
+      categoryDirNameOf(previous, category),
+    );
+    const newDefault = deriveSmartStrmTaskName(
+      normalized.mountPrefix,
+      categoryDirNameOf(normalized, category),
+    );
+    if (raw === oldDefault || raw === newDefault) continue;
+    taskNames[category] = raw;
   }
-  const names = normalizeLibraryDirNames(input.dirs);
-  const cids = await provisionDriveCategoryDirs(drive.provider, cookie, names);
+  const names: LibraryDirNames = { ...normalized };
+  if (Object.keys(taskNames).length > 0) names.taskNames = taskNames;
+
+  const dirKeys = ["rootName", "moviesName", "tvName", "varietyName", "animeName", "mountPrefix"] as const;
+  const dirsChanged = dirKeys.some((key) => {
+    const fallback = key === "mountPrefix" ? "" : DEFAULT_LIBRARY_DIR_NAMES[key];
+    return (previous[key] ?? fallback) !== (names[key] ?? fallback);
+  });
+  const missingCids =
+    !drive.rootCid || !drive.moviesCid || !drive.tvCid || !drive.varietyCid || !drive.animeCid;
+  let cids = {
+    rootCid: drive.rootCid,
+    moviesCid: drive.moviesCid,
+    tvCid: drive.tvCid,
+    varietyCid: drive.varietyCid,
+    animeCid: drive.animeCid,
+  };
+  if (dirsChanged || missingCids) {
+    const cookie = extractStorageCookie(drive.payload);
+    if (!cookie) {
+      throw new Error("该网盘缺少登录凭证，请重新绑定后再试。");
+    }
+    cids = await provisionDriveCategoryDirs(drive.provider, cookie, names);
+  }
   await repository.upsertConnectedStorage({
     id: drive.id,
     accountId,
@@ -2918,12 +2955,36 @@ export async function saveDriveLibraryDirs(input: {
   });
 }
 
+/** What SmartStrm needs to scan one landed folder: the absolute path and the
+ *  drive×shelf task name (saved override or derived default). */
+export interface SmartStrmTarget {
+  storagePath: string;
+  taskName: string;
+}
+
+function smartStrmBaseOf(names: LibraryDirNames, category: LibraryCategory) {
+  return {
+    mount: names.mountPrefix ?? "",
+    root: names.rootName ?? DEFAULT_LIBRARY_DIR_NAMES.rootName,
+    categoryName: categoryDirNameOf(names, category),
+    taskName: effectiveSmartStrmTaskName(names, category),
+  };
+}
+
+function joinSmartStrmPath(parts: readonly string[]): string {
+  const cleaned = parts
+    .map((part) => part.replace(/^\/+/, "").replace(/\/+$/, ""))
+    .filter((part) => part.length > 0);
+  return `/${cleaned.join("/")}`;
+}
+
 /** The absolute path of a landed title's folder on ONE drive, as SmartStrm sees
- *  it: mount prefix + root + shelf + title folder. The title folder is read back
- *  from the drive so a legacy `Title (Year)` folder (no `{tmdb-N}` suffix) is
- *  matched instead of guessed. Returns null when the drive is gone or the user
- *  did not switch SmartStrm on for it (the trigger is a per-drive opt-in, never
- *  a brand rule; an empty mount prefix just means the AList root). */
+ *  it: mount prefix + root + shelf + title folder, plus the task name to call.
+ *  The title folder is read back from the drive so a legacy `Title (Year)` folder
+ *  (no `{tmdb-N}` suffix) is matched instead of guessed. Returns null when the
+ *  drive is gone or the user did not switch SmartStrm on for it (the trigger is a
+ *  per-drive opt-in, never a brand rule; an empty mount prefix just means the
+ *  AList root). */
 export async function resolveLandedStoragePath(input: {
   accountId: string;
   storageId: string;
@@ -2931,23 +2992,14 @@ export async function resolveLandedStoragePath(input: {
   title: string;
   year?: number | null;
   tmdbId: number;
-}): Promise<string | null> {
+}): Promise<SmartStrmTarget | null> {
   const drive = (await getWorkflowRepository().listConnectedStorages(input.accountId)).find(
     (storage) => storage.id === input.storageId,
   );
   if (!drive) return null;
   const names = libraryDirNamesFromPayload(drive.payload);
   if (names.smartStrm !== true) return null;
-  const mount = names.mountPrefix ?? "";
-  const root = names.rootName ?? DEFAULT_LIBRARY_DIR_NAMES.rootName;
-  const categoryName =
-    input.category === "movies"
-      ? names.moviesName ?? DEFAULT_LIBRARY_DIR_NAMES.moviesName
-      : input.category === "variety"
-        ? names.varietyName ?? DEFAULT_LIBRARY_DIR_NAMES.varietyName
-        : input.category === "anime"
-          ? names.animeName ?? DEFAULT_LIBRARY_DIR_NAMES.animeName
-          : names.tvName ?? DEFAULT_LIBRARY_DIR_NAMES.tvName;
+  const base = smartStrmBaseOf(names, input.category);
   const preferred = mediaLibraryFolderName({
     title: input.title,
     year: input.year,
@@ -2980,10 +3032,30 @@ export async function resolveLandedStoragePath(input: {
       );
     }
   }
-  const parts = [mount, root, categoryName, folder]
-    .map((part) => part.replace(/^\/+/, "").replace(/\/+$/, ""))
-    .filter((part) => part.length > 0);
-  return `/${parts.join("/")}`;
+  return {
+    storagePath: joinSmartStrmPath([base.mount, base.root, base.categoryName, folder]),
+    taskName: base.taskName,
+  };
+}
+
+/** Category-folder target used by the per-drive 「测试发送」 button: the shelf
+ *  directory itself (no title folder) plus the drive×shelf task name. */
+export async function resolveDriveSmartStrmTarget(input: {
+  accountId: string;
+  storageId: string;
+  category: LibraryCategory;
+}): Promise<SmartStrmTarget | null> {
+  const drive = (await getWorkflowRepository().listConnectedStorages(input.accountId)).find(
+    (storage) => storage.id === input.storageId,
+  );
+  if (!drive) return null;
+  const names = libraryDirNamesFromPayload(drive.payload);
+  if (names.smartStrm !== true) return null;
+  const base = smartStrmBaseOf(names, input.category);
+  return {
+    storagePath: joinSmartStrmPath([base.mount, base.root, base.categoryName]),
+    taskName: base.taskName,
+  };
 }
 
 /** Manual shelf override (电影 / 电视剧 / 综艺 / 动漫). Future acquisitions route

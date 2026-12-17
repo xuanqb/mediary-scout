@@ -108,7 +108,6 @@ export async function saveSmartStrmConfigAction(input: {
     enabled: boolean;
     url: string;
     authorization: string;
-    taskNames: Record<string, string>;
     quietSeconds: number;
     maxWaitSeconds: number;
     retries: number;
@@ -160,12 +159,11 @@ export async function saveSmartStrmConfigAction(input: {
   }
 }
 
-/** Settings「测试发送」: one real a_task, never queued or logged. The path comes
- *  from the first drive the user switched SmartStrm on for. */
+/** Settings 网盘卡「测试发送」: one real a_task for that drive's 电影 shelf,
+ *  using its effective task name (saved override or derived default) and path.
+ *  Never queued or logged. */
 export async function testSmartStrmWebhookAction(input: {
-  url: string;
-  authorization: string;
-  taskName: string;
+  storageId: string;
 }): Promise<PushSettingsActionResult> {
   assertNotDemo();
   try {
@@ -174,33 +172,33 @@ export async function testSmartStrmWebhookAction(input: {
       return { success: false, message: "只有站主可以测试自动入库 Webhook。" };
     }
     const { testSmartStrmWebhook, readSmartStrmConfig } = await import("../lib/smartstrm-webhook");
-    const { getCurrentAccountId, getAccountConnectedStorages, DEFAULT_LIBRARY_DIR_NAMES } = await import(
+    const { getCurrentAccountId, resolveDriveSmartStrmTarget } = await import(
       "../lib/workflow-runtime"
     );
     const accountId = await getCurrentAccountId();
     const existing = await readSmartStrmConfig(accountId);
-    const drives = await getAccountConnectedStorages();
-    const drive = drives.find((item) => item.libraryDirs.smartStrm === true);
-    if (!drive) {
+    if (!existing.url) {
       return {
         success: false,
-        message: "还没给任何网盘打开「触发 SmartStrm 自动入库」，先在网盘卡的媒体库目录里勾选。",
+        message: "请先在「巡检与通知 → SmartStrm 自动入库」保存 SmartStrm Webhook 地址。",
       };
     }
-    const parts = [
-      drive.libraryDirs.mountPrefix ?? "",
-      drive.libraryDirs.rootName ?? DEFAULT_LIBRARY_DIR_NAMES.rootName,
-      drive.libraryDirs.moviesName ?? DEFAULT_LIBRARY_DIR_NAMES.moviesName,
-    ];
-    const storagePath = `/${parts
-      .map((part) => part.replace(/^\/+/, "").replace(/\/+$/, ""))
-      .filter((part) => part.length > 0)
-      .join("/")}`;
+    const target = await resolveDriveSmartStrmTarget({
+      accountId,
+      storageId: input.storageId,
+      category: "movies",
+    });
+    if (!target) {
+      return {
+        success: false,
+        message: "该网盘未开启「触发 SmartStrm 自动入库」，请先勾选并保存。",
+      };
+    }
     const result = await testSmartStrmWebhook({
-      url: input.url.trim() || existing.url,
-      authorization: input.authorization.trim() || existing.authorization,
-      taskName: input.taskName,
-      storagePath,
+      url: existing.url,
+      authorization: existing.authorization,
+      taskName: target.taskName,
+      storagePath: target.storagePath,
     });
     return result.success
       ? { success: true, message: result.message }
