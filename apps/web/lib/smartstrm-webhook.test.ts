@@ -15,7 +15,7 @@ const { repo, resolveLandedStoragePath, refreshEmbyForAccount } = vi.hoisted(() 
         return [{ id: "acct" }];
       },
     },
-    resolveLandedStoragePath: vi.fn(async (..._args: unknown[]) => "/quark/影视/电影/示例影片 (2026) {tmdb-1}"),
+    resolveLandedStoragePath: vi.fn(async (..._args: unknown[]): Promise<string | null> => "/quark/影视/电影/示例影片 (2026) {tmdb-1}"),
     refreshEmbyForAccount: vi.fn(async (_accountId: string) => undefined),
   };
 });

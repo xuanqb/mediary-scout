@@ -12,7 +12,11 @@
     "build:web": "npm run build:workflow && next build apps/web",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "npm run typecheck:packages && npm run typecheck:web && npm run typecheck:workers",
+    "typecheck:packages": "tsc --noEmit",
+    "typecheck:web": "tsc --project apps/web/tsconfig.json --noEmit",
+    "typecheck:workers": "tsc --project workers/tmdb-proxy/tsconfig.json --noEmit",
+    "check": "npm run build:workflow && npm run lint && npm run typecheck && npm test",
     "lint": "eslint . --max-warnings 0"
   },
   "engines": {
