@@ -54,6 +54,7 @@ import type {
 } from "./account-credentials.js";
 import { normalizeScope, scopeMatches, type ScopeArg, type WorkflowScope } from "./workflow-scope.js";
 import type { IngestTask } from "./ingest-tasks.js";
+import type { SeasonWash, SeasonWashKey, SeasonWashStore } from "./season-wash.js";
 
 /**
  * Tree model: the value stored in `connected_storage_id` for the degenerate
@@ -259,7 +260,7 @@ export type WorkflowRunReservationResult =
       status: "not_tracked";
     };
 
-export interface WorkflowRepository extends DeadLinkStore, AgentMemoryStore, UserRequestStore {
+export interface WorkflowRepository extends DeadLinkStore, AgentMemoryStore, UserRequestStore, SeasonWashStore {
   saveWorkflowRunSnapshot(
     input: PersistWorkflowRunSnapshotInput & {
       /** Write the run only. The season's episode bucket stays as stored.
@@ -508,6 +509,7 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
   private readonly pendingReplacements = new Map<string, PendingReplacement>();
   private readonly rejectedResources: RejectedResource[] = [];
   private readonly episodeSources = new Map<string, EpisodeSource>();
+  private readonly seasonWashes = new Map<string, SeasonWash>();
   private readonly driveSpaceCache = new Map<string, DriveSpaceCacheEntry>();
   private readonly episodeCopies = new Map<string, EpisodeCopy>();
   private readonly ingestTasks = new Map<string, IngestTask>();
@@ -1116,6 +1118,80 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     return uniqueWorks([...this.pendingReplacements.values()]);
   }
 
+  // ── Season washes (洗版) ─────────────────────────────────────────────────
+  private static seasonWashKey(key: SeasonWashKey): string {
+    return JSON.stringify([key.accountId, key.drive, key.trackedSeasonId]);
+  }
+
+  async createSeasonWash(input: Parameters<SeasonWashStore["createSeasonWash"]>[0]): Promise<SeasonWash> {
+    const key = InMemoryWorkflowRepository.seasonWashKey(input);
+    const existing = this.seasonWashes.get(key);
+    if (existing) return structuredClone(existing);
+    const wash: SeasonWash = {
+      accountId: input.accountId,
+      drive: input.drive,
+      titleKey: input.titleKey,
+      trackedSeasonId: input.trackedSeasonId,
+      seasonNumber: input.seasonNumber,
+      stage: input.stage,
+      washedEpisodes: [],
+      totalEpisodes: input.totalEpisodes,
+      latestAiredEpisode: input.latestAiredEpisode,
+      requestedAt: input.now,
+      createdTracking: input.createdTracking === true,
+      triggeredAt: input.stage === "pending" ? input.now : null,
+      lastAttemptAt: null,
+    };
+    this.seasonWashes.set(key, wash);
+    return structuredClone(wash);
+  }
+
+  async listSeasonWashes(): Promise<SeasonWash[]> {
+    return [...this.seasonWashes.values()]
+      .sort((a, b) => a.requestedAt.localeCompare(b.requestedAt) || a.trackedSeasonId.localeCompare(b.trackedSeasonId))
+      .map((wash) => structuredClone(wash));
+  }
+
+  async getSeasonWash(key: SeasonWashKey): Promise<SeasonWash | null> {
+    const wash = this.seasonWashes.get(InMemoryWorkflowRepository.seasonWashKey(key));
+    return wash ? structuredClone(wash) : null;
+  }
+
+  async updateSeasonWash(input: Parameters<SeasonWashStore["updateSeasonWash"]>[0]): Promise<SeasonWash | null> {
+    const key = InMemoryWorkflowRepository.seasonWashKey(input);
+    const wash = this.seasonWashes.get(key);
+    if (!wash) return null;
+    const { patch } = input;
+    if (patch.stage !== undefined) wash.stage = patch.stage;
+    if (patch.washedEpisodes !== undefined) wash.washedEpisodes = [...new Set(patch.washedEpisodes)];
+    if (patch.totalEpisodes !== undefined) wash.totalEpisodes = patch.totalEpisodes;
+    if (patch.latestAiredEpisode !== undefined) wash.latestAiredEpisode = patch.latestAiredEpisode;
+    if (patch.triggeredAt !== undefined) wash.triggeredAt = patch.triggeredAt;
+    if (patch.lastAttemptAt !== undefined) wash.lastAttemptAt = patch.lastAttemptAt;
+    return structuredClone(wash);
+  }
+
+  async deleteSeasonWash(key: SeasonWashKey): Promise<boolean> {
+    return this.seasonWashes.delete(InMemoryWorkflowRepository.seasonWashKey(key));
+  }
+
+  async deleteSeasonWashes(input: Parameters<SeasonWashStore["deleteSeasonWashes"]>[0]): Promise<number> {
+    let n = 0;
+    const seasons = input.trackedSeasonIds === undefined ? null : new Set(input.trackedSeasonIds);
+    for (const [key, wash] of [...this.seasonWashes]) {
+      if (
+        wash.accountId === input.accountId &&
+        wash.drive === input.drive &&
+        wash.titleKey === input.titleKey &&
+        (seasons === null || seasons.has(wash.trackedSeasonId))
+      ) {
+        this.seasonWashes.delete(key);
+        n += 1;
+      }
+    }
+    return n;
+  }
+
   async addPendingReplacements(input: Parameters<UserRequestStore["addPendingReplacements"]>[0]): Promise<void> {
     for (const episode of input.episodes) {
       const key = workKey(input, episode);
@@ -1662,6 +1738,13 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
     // the user re-tracks. Processing messages are untouched (a running run
     // already refused above; nothing here is mid-flight). Untracking the last
     // season still tracked on this drive, one season at a time, is the whole work.
+    // The season washes follow the tracking: an untracked season has nothing to wash.
+    await this.deleteSeasonWashes({
+      accountId: work.accountId,
+      drive: work.drive,
+      titleKey: work.titleKey,
+      trackedSeasonIds: [...targetSeasonIds],
+    });
     const workGone =
       seasonNumber === undefined ||
       !Array.from(this.workflowRuns.values()).some((snapshot) => sameWork(workOfRun(snapshot), work));
@@ -2156,6 +2239,7 @@ const KIND_HAS_QUEUE_CLAIMER: Record<WorkflowKind, boolean> = {
   movie_init: true,
   type3_monitor: false,
   replace_request: true,
+  season_wash: true,
   staging_recovery: true,
 };
 
@@ -2169,6 +2253,7 @@ const KIND_OWNS_TRACKING: Record<WorkflowKind, boolean> = {
   movie_init: true,
   type3_monitor: false,
   replace_request: false,
+  season_wash: false,
   staging_recovery: false,
 };
 

@@ -17,6 +17,7 @@ const TITLE_BLOCK_KINDS: Record<WorkflowKind, true> = {
   type3_monitor: true,
   movie_init: true,
   replace_request: true,
+  season_wash: true,
   staging_recovery: true,
 };
 

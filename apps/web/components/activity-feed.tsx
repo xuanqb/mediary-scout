@@ -373,7 +373,9 @@ function RetryButton({ runId, title }: { runId: string; title: string }) {
 export function cancelCopy(kind: RunKind): { action: string; confirm: string; note: string | null } {
   return kind === "replace_request"
     ? { action: "取消这次换源", confirm: "取消这次换源", note: "等下次巡检再换" }
-    : { action: "取消获取", confirm: "取消并移出", note: null };
+    : kind === "season_wash"
+      ? { action: "取消这次洗版", confirm: "取消这次洗版", note: "等下次巡检继续洗版" }
+      : { action: "取消获取", confirm: "取消并移出", note: null };
 }
 
 function CancelButton({ runId, title, kind }: { runId: string; title: string; kind: RunKind }) {

@@ -45,6 +45,7 @@ import {
   runType3MonitoringV2AndPersist,
 } from "./runner-v2.js";
 import { syncSeasonAgainstMetadata } from "./season-sync.js";
+import { isSeasonFullyAired, type SeasonWash } from "./season-wash.js";
 import { isBrandStorageAuthError } from "./storage-auth-error.js";
 import { userMessageDrive, type UserMessageScope } from "./user-requests.js";
 // Circular with replace-request.ts (it uses this module's claim helpers); both sides
@@ -517,7 +518,7 @@ export async function handleWorkflowRunFailure(input: {
   // episode bucket. The claimed copy is from queue time on InMemory, and a user
   // run is allowed to mark episodes while this recovery sits queued.
   const silent = claimed.workflowRun.kind === "staging_recovery";
-  const keepEpisodes = willRetry || claimed.workflowRun.kind === "replace_request";
+  const keepEpisodes = willRetry || claimed.workflowRun.kind === "replace_request" || claimed.workflowRun.kind === "season_wash";
   await repository.saveWorkflowRunSnapshot({
     accountId: claimed.accountId,
     connectedStorageId: claimed.connectedStorageId,
@@ -747,6 +748,40 @@ export async function runScheduledType3Monitoring(input: {
     (state) => input.onlyTrackedSeasonIds === undefined || input.onlyTrackedSeasonIds.has(state.season.id),
   );
 
+  // 洗版 registrations (ADR 0004): a washing season stays out of the ordinary patrol,
+  // is synced against TMDB for progress, and once fully aired queues a season_wash run
+  // (per-episode progress limits each run to the episodes not yet replaced).
+  const stateKeyOf = (accountId: string, drive: string, trackedSeasonId: string) => `${accountId}::${drive}::${trackedSeasonId}`;
+  const washTargets: Array<{ wash: SeasonWash; state: (typeof trackedStates)[number] }> = [];
+  const washKeys = new Set<string>();
+  for (const wash of await input.repository.listSeasonWashes()) {
+    // A manual single-season patrol only concerns its own season; other washes stay.
+    if (input.onlyTrackedSeasonIds !== undefined && !input.onlyTrackedSeasonIds.has(wash.trackedSeasonId)) {
+      continue;
+    }
+    const state = trackedStates.find(
+      (s) =>
+        s.accountId === wash.accountId &&
+        userMessageDrive(s.connectedStorageId) === wash.drive &&
+        s.season.id === wash.trackedSeasonId,
+    );
+    if (!state) {
+      // Orphan (season untracked without cleanup): drop the registration.
+      try {
+        await input.repository.deleteSeasonWash({
+          accountId: wash.accountId,
+          drive: wash.drive,
+          trackedSeasonId: wash.trackedSeasonId,
+        });
+      } catch (error) {
+        console.error(`[season-wash] could not drop orphan wash ${wash.trackedSeasonId}: ${String(error)}`);
+      }
+      continue;
+    }
+    washTargets.push({ wash, state });
+    washKeys.add(stateKeyOf(wash.accountId, wash.drive, wash.trackedSeasonId));
+  }
+
   // Works with a user message or an unfinished replacement run as ONE replace_request
   // (it covers every season and includes the gaps), so this sweep skips their seasons.
   // Queued, not run here: the queue worker claims it right after the sweep.
@@ -813,6 +848,7 @@ export async function runScheduledType3Monitoring(input: {
   for (const s of trackedStates) {
     const key = workKey({ accountId: s.accountId, drive: userMessageDrive(s.connectedStorageId), titleKey: s.title.id });
     if (requestKeys.has(key) || busyKeys.has(key)) continue;
+    if (washKeys.has(stateKeyOf(s.accountId, userMessageDrive(s.connectedStorageId), s.season.id))) continue;
     if (await onFrozenDrive(s.accountId, s.connectedStorageId)) continue;
     // One patrol per season across the account's drives, on a row the patrol will act
     // on (patrolTrackedState skips a completed or empty TV row), then on the drive that
@@ -827,6 +863,94 @@ export async function runScheduledType3Monitoring(input: {
   const patrolStates = [...patrolStatesBySeasonKey.values()];
   for (const [drive, count] of skippedOnFrozen) {
     console.log(`[patrol] drive ${drive} is frozen (login expired): skipped ${count} item(s) until it is re-bound`);
+  }
+
+  // 洗版 pass: refresh TMDB progress for every washing season; flip to pending once
+  // the whole season has aired, then queue its season_wash run (one at a time — an
+  // active run of the title makes the reservation skip this sweep).
+  for (const { wash, state } of washTargets) {
+    if (await onFrozenDrive(wash.accountId, state.connectedStorageId)) continue;
+    try {
+      let total = wash.totalEpisodes;
+      let latest = wash.latestAiredEpisode;
+      if (input.syncSeasonMetadata) {
+        try {
+          const meta = await input.syncSeasonMetadata({ tmdbId: state.title.tmdbId, seasonNumber: wash.seasonNumber });
+          if (meta) {
+            total = Math.max(total, meta.totalEpisodes);
+            latest = Math.min(total, Math.max(latest, meta.latestAiredEpisode));
+          }
+        } catch (error) {
+          console.warn(
+            `[season-wash] metadata sync failed tmdbId=${state.title.tmdbId} season=${wash.seasonNumber}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      const becamePending =
+        wash.stage === "waiting" && isSeasonFullyAired({ totalEpisodes: total, latestAiredEpisode: latest });
+      let current = wash;
+      if (total !== wash.totalEpisodes || latest !== wash.latestAiredEpisode || becamePending) {
+        current =
+          (await input.repository.updateSeasonWash({
+            accountId: wash.accountId,
+            drive: wash.drive,
+            trackedSeasonId: wash.trackedSeasonId,
+            patch: {
+              totalEpisodes: total,
+              latestAiredEpisode: latest,
+              ...(becamePending ? { stage: "pending" as const, triggeredAt: now() } : {}),
+            },
+          })) ?? wash;
+      }
+      if (current.stage !== "pending") continue;
+      const workflowRunId = input.createWorkflowRunId?.() ?? crypto.randomUUID();
+      const startedAt = now();
+      const reservation = await input.repository.reserveWorkflowRun({
+        accountId: current.accountId,
+        connectedStorageId: state.connectedStorageId,
+        title: state.title,
+        season: state.season,
+        workflowRun: {
+          id: workflowRunId,
+          kind: "season_wash",
+          status: "queued",
+          trackedSeasonId: state.season.id,
+          startedAt,
+          finishedAt: null,
+          auditEvents: [
+            {
+              type: "season_wash_queued",
+              message: `Queued season wash ${workflowRunId}`,
+              data: { seasonNumber: current.seasonNumber },
+            },
+          ],
+        },
+        episodes: state.episodes,
+        resourceSnapshots: [],
+        decisions: [],
+        transferAttempts: [],
+        notifications: [],
+        blockIfTitleHasActiveRun: true,
+        requireTrackedSeason: true,
+        keepCurrentEpisodes: true,
+      });
+      if (reservation.status === "reserved") {
+        await input.repository.updateSeasonWash({
+          accountId: current.accountId,
+          drive: current.drive,
+          trackedSeasonId: current.trackedSeasonId,
+          patch: { lastAttemptAt: startedAt },
+        });
+      } else if (reservation.status === "not_tracked") {
+        await input.repository.deleteSeasonWash({
+          accountId: current.accountId,
+          drive: current.drive,
+          trackedSeasonId: current.trackedSeasonId,
+        });
+      }
+    } catch (error) {
+      console.error(`[season-wash] could not process wash ${wash.trackedSeasonId}: ${String(error)}`);
+    }
   }
 
   // One drive at a time, several drives side by side (see runKeyedPool). The key

@@ -55,5 +55,9 @@ export function activeRunLabel(run: {
   seasonNumbers: readonly number[];
   seasonNumber: number | null;
 }): string {
-  return run.kind === "replace_request" ? "换源" : seasonLabelText(run.type, run.seasonNumbers, run.seasonNumber);
+  return run.kind === "replace_request"
+    ? "换源"
+    : run.kind === "season_wash"
+      ? "洗版"
+      : seasonLabelText(run.type, run.seasonNumbers, run.seasonNumber);
 }

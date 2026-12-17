@@ -343,6 +343,53 @@ export function buildReplacementReport(input: {
 }
 
 /**
+ * The report of a season_wash run (ADR 0004): every target episode should be
+ * replaced with a new file; the old files stay. `replaced` when all target episodes
+ * got a new file; a partial wash lists what is still being looked for next patrols.
+ */
+export function buildWashReport(input: {
+  titleName: string;
+  seasonNumber: number;
+  results: Array<{ episode: string; outcome: "replaced" | "not_found" }>;
+  transferBlockReason?: string | null;
+  searchSourceFaultReason?: string | null;
+  oldFiles?: string[];
+  meta?: NotificationTitleMeta;
+}): NotificationReport {
+  const replaced = input.results.filter((r) => r.outcome === "replaced").map((r) => r.episode);
+  const pending = input.results.filter((r) => r.outcome === "not_found").map((r) => r.episode);
+  const short = (codes: string[]) => codes.map((code) => shortCode(code)).join("、");
+  const base = {
+    titleName: input.titleName,
+    seasonLabel: seasonLabel(input.seasonNumber),
+    newlyObtained: [],
+    realMissing: [],
+    ...(input.meta ?? {}),
+  };
+  if (replaced.length === 0) {
+    const outcome = emptyRunOutcome(input.transferBlockReason, input.searchSourceFaultReason);
+    if (outcome.status === "failed") return { ...base, ...outcome };
+    return {
+      ...base,
+      status: "no_coverage",
+      lines: [pending.length > 0 ? "这次没有洗成，巡检时继续找" : "这次没有需要清洗的集"],
+    };
+  }
+  const stillLooking = pending.length > 0 ? `还在找 ${pending.length} 集（${short(pending)}）` : null;
+  const done = pending.length === 0 && replaced.length > 0;
+  const lines = [
+    `已洗好 ${replaced.length} 集（${short(replaced)}）` + (stillLooking ? `，${stillLooking}` : ""),
+  ];
+  if (done) lines.push("整季洗版完成");
+  if (input.oldFiles && input.oldFiles.length > 0) {
+    const shown = input.oldFiles.slice(0, 8);
+    const more = input.oldFiles.length - shown.length;
+    lines.push(`旧文件保留在同一目录，可自行删除：${shown.join("、")}${more > 0 ? ` 等 ${input.oldFiles.length} 个` : ""}`);
+  }
+  return { ...base, status: "replaced", lines };
+}
+
+/**
  * How a replace run's notification is pushed, set by who queued it. A run the
  * patrol queued reports into the daily digest (`scheduled`) instead of pushing on
  * its own every sweep; one the user asked for (现在处理, the urgent scan) stays

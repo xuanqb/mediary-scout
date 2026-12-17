@@ -258,7 +258,9 @@ export function buildSandboxToolSet(
         "Your FINAL action: declare the episode codes you have obtained (e.g. [\"S01E13\"], or [\"MOVIE\"] for a film). Do this LAST — only after you have moved the files into the target dir, flattened the wrapper, and confirmed from your inspect that the real films are in place. Pure agent judgment: no fileId, the system does not re-read to second-guess you. MOVIE last-resort fallback: if you landed a raw-name match of the correct film WITHOUT a confirmed 中文 sub track (中字 budget exhausted), pass subtitleFallback:true so the system flags 可能无中文字幕." +
         // `?.` like the replace tools below: partial test doubles typed as TaskSandbox.
         (sandbox.hasReplace?.()
-          ? " User request run: not the last call — reportReplacement for the requested episodes, then finish, come after it."
+          ? sandbox.isWash?.() === true
+            ? " Wash run: not the last call — reportReplacement for the target episodes, then finish, come after it."
+            : " User request run: not the last call — reportReplacement for the requested episodes, then finish, come after it."
           : ""),
       inputSchema: z.object({ codes: z.array(z.string()), subtitleFallback: z.boolean().optional() }),
       execute: (args: { codes: string[]; subtitleFallback?: boolean }) =>
@@ -269,7 +271,9 @@ export function buildSandboxToolSet(
         "Declare the task done. Returns the honest coverage summary (what is obtained, what remains). TERMINAL: a successful finish ENDS the task immediately — do all clean-up BEFORE calling it, and never call it twice." +
         // `?.` like the replace tools below: partial test doubles typed as TaskSandbox.
         (sandbox.hasReplace?.()
-          ? " User request run: refused until every requested episode has a reportReplacement — and, for a message that names no episode, until you have worked out from its words which episode(s) the user means and passed them to rejectCurrentSource (a group with fileIds: [] for an episode with no file)."
+          ? sandbox.isWash?.() === true
+            ? " Wash run: refused until every target episode has a reportReplacement."
+            : " User request run: refused until every requested episode has a reportReplacement — and, for a message that names no episode, until you have worked out from its words which episode(s) the user means and passed them to rejectCurrentSource (a group with fileIds: [] for an episode with no file)."
           : ""),
       inputSchema: z.object({}),
       execute: () => asEvidence(() => sandbox.declareFinish()),
@@ -292,16 +296,19 @@ export function buildSandboxToolSet(
   // User replace request: registered only when the run carries one (like memory below).
   // `?.` like hasMemory below: partial test doubles typed as TaskSandbox build a tool set too.
   if (sandbox.hasReplace?.()) {
-    tools["rejectCurrentSource"] = {
-      description:
-        "User request run only. Reject the CURRENT file(s) of the episodes the user complained about, one group per episode: rejectCurrentSource({ rejections: [{ episode: \"S01E13\", fileIds: [\"<id of E13's file>\"] }, { episode: \"S01E24\", fileIds: [\"<id>\"] }], reason }) — each fileIds list is ALL of that episode's file ids from inspectTargetDir (the video and its subtitles); a second group for the same episode is refused. A movie is one group with episode omitted or \"MOVIE\": rejectCurrentSource({ rejections: [{ fileIds: [...] }], reason }). The system records name+size (+link when known) of each video (a subtitle beside a video is left in place but not recorded; a group with no video still records its files) and from then on hides every copy of it from your searches and refuses to transfer one. The files stay in place — never delete them. Transfers stay refused until EVERY requested episode is rejected; for an episode that has no file in the library, that group's fileIds is [] (nothing is rejected, the episode is just cleared for transfer).",
-      inputSchema: z.object({
-        rejections: z.array(z.object({ episode: z.string().optional(), fileIds: z.array(z.string()) })),
-        reason: z.string(),
-      }),
-      execute: (args: { rejections: Array<{ episode?: string; fileIds: string[] }>; reason: string }) =>
-        asEvidence(() => sandbox.rejectCurrentSource(args)),
-    };
+    // A wash run has no rejection: the old files stay and are not rejected.
+    if (sandbox.isWash?.() !== true) {
+      tools["rejectCurrentSource"] = {
+        description:
+          "User request run only. Reject the CURRENT file(s) of the episodes the user complained about, one group per episode: rejectCurrentSource({ rejections: [{ episode: \"S01E13\", fileIds: [\"<id of E13's file>\"] }, { episode: \"S01E24\", fileIds: [\"<id>\"] }], reason }) — each fileIds list is ALL of that episode's file ids from inspectTargetDir (the video and its subtitles); a second group for the same episode is refused. A movie is one group with episode omitted or \"MOVIE\": rejectCurrentSource({ rejections: [{ fileIds: [...] }], reason }). The system records name+size (+link when known) of each video (a subtitle beside a video is left in place but not recorded; a group with no video still records its files) and from then on hides every copy of it from your searches and refuses to transfer one. The files stay in place — never delete them. Transfers stay refused until EVERY requested episode is rejected; for an episode that has no file in the library, that group's fileIds is [] (nothing is rejected, the episode is just cleared for transfer).",
+        inputSchema: z.object({
+          rejections: z.array(z.object({ episode: z.string().optional(), fileIds: z.array(z.string()) })),
+          reason: z.string(),
+        }),
+        execute: (args: { rejections: Array<{ episode?: string; fileIds: string[] }>; reason: string }) =>
+          asEvidence(() => sandbox.rejectCurrentSource(args)),
+      };
+    }
     tools["reportReplacement"] = {
       description:
         'User request run only. Report, per requested episode, whether you replaced it: {episode, outcome:"replaced", candidateId, fileIds, note} — ONLY after the new file has been MOVED into that episode\'s season directory with moveToSeason (movie: it already lands in the movie directory) AND marked obtained; a file still sitting in staging is NOT replaced. fileIds = the id(s) of THAT episode\'s own NEW video file(s) (from the transfer\'s materializedFileIds / the moved files; movie: the new film). Subtitles are optional and not checked — name the video (a subtitle alone is refused). Otherwise {episode, outcome:"not_found", note} with one 中文 sentence on why. For a "replaced" the system checks that the episode was marked, and that every named video was downloaded THIS run by that candidateId (never the old file) and backs only this one episode (E24 can never be "replaced" by E13\'s file) — a refused check refuses the whole call. It then lists the season/movie directories: a named file that is not there now (still in staging, or deleted since) records that episode not_found (listed in notInTarget: if it is still in staging, move it in, then report it again). A video reported replaced stays: it can no longer be deleted this run.',
@@ -518,7 +525,7 @@ export async function runAcquisitionAgent(
       // declares there is none).
       if (request.sandbox.hasReplace?.()) {
         recoveryToolNames.add("reportReplacement");
-        recoveryToolNames.add("rejectCurrentSource");
+        if (request.sandbox.isWash?.() !== true) recoveryToolNames.add("rejectCurrentSource");
       }
       const recoveryTools = Object.fromEntries(
         Object.entries(tools).filter(([name]) => recoveryToolNames.has(name)),

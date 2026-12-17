@@ -16,7 +16,7 @@ import {
   type TransferAttempt,
   type WorkflowStatus,
 } from "../domain.js";
-import { buildReplacementReport, buildSeasonReport, buildSeriesReport, formatReportPushText } from "../notification-report.js";
+import { buildReplacementReport, buildSeasonReport, buildSeriesReport, buildWashReport, formatReportPushText } from "../notification-report.js";
 import { libraryCategoryOf } from "../media-classification.js";
 import { classifyTransferBlock } from "./transfer-block.js";
 import { classifySearchSourceFault } from "./search-source-fault.js";
@@ -46,7 +46,7 @@ function sizeInput(input: { fileCount?: number; totalBytes?: number }): {
 
 /** `replace` = a replace_request run (user message): multi-season like `series`, but
  *  its notification reports what was replaced, never "入库". */
-export type V2BridgeMode = "type2" | "series" | "type3" | "replace" | "staging_recovery";
+export type V2BridgeMode = "type2" | "series" | "type3" | "replace" | "season_wash" | "staging_recovery";
 
 export interface V2BridgeSeasonIntent {
   seasonNumber: number;
@@ -101,7 +101,17 @@ export function bridgeV2WorkflowToResult(input: {
     bridgeSeason({ title, intent, v2, obtainedSet, providerAheadSet, embySet }),
   );
 
-  const status = resolveStatus({ missingBefore: v2.missingBefore, stillMissing: v2.stillMissing });
+  let status = resolveStatus({ missingBefore: v2.missingBefore, stillMissing: v2.stillMissing });
+  if (input.mode === "season_wash") {
+    const washResults = v2.replacement?.results ?? [];
+    const replacedCount = washResults.filter((r) => r.outcome === "replaced").length;
+    status =
+      replacedCount === 0
+        ? "no_coverage"
+        : replacedCount < washResults.length
+          ? "partial"
+          : "succeeded";
+  }
 
   // Newly obtained this run = was missing before, present now — per season.
   const newlyObtainedCodes = v2.missingBefore.filter((code) => !stillMissingSet.has(code));
@@ -112,7 +122,7 @@ export function bridgeV2WorkflowToResult(input: {
   const transferBlock = classifyTransferBlock(v2.outcome.transferAttempts);
   // A replace run over a complete library is never "no_coverage" by episode count, yet
   // a blocked transfer is still the honest reason nothing new landed.
-  const nothingLanded = status === "no_coverage" || input.mode === "replace";
+  const nothingLanded = status === "no_coverage" || input.mode === "replace" || input.mode === "season_wash";
   const transferBlockReason = nothingLanded && transferBlock ? transferBlock.reason : null;
   // 同一条教义在更早一层:搜索源本轮全程故障时,一个候选都取不回来,集数算术
   // 于是判 no_coverage、用户读到「暂未找到可用资源」—— 真实案例里这样持续了
@@ -130,9 +140,9 @@ export function bridgeV2WorkflowToResult(input: {
     newlyObtainedCodes,
     workflowRunId,
     now: input.now,
-    ...(v2.replacement ? { replacementResults: v2.replacement.results } : {}),
+    ...(v2.replacement ? { replacementResults: v2.replacement.results, replacementOldFiles: v2.replacement.oldFiles } : {}),
     // A replace run's directories hold old + new files: a landed size would double-count.
-    ...(input.mode !== "replace" && v2.landedFileCount !== undefined && v2.landedBytes !== undefined
+    ...(input.mode !== "replace" && input.mode !== "season_wash" && v2.landedFileCount !== undefined && v2.landedBytes !== undefined
       ? { fileCount: v2.landedFileCount, totalBytes: v2.landedBytes }
       : {}),
   });
@@ -280,6 +290,8 @@ function buildNotification(input: {
   totalBytes?: number;
   /** replace mode: the per-episode outcome of the user's request. */
   replacementResults?: Array<{ episode: string; outcome: "replaced" | "not_found" }>;
+  /** wash mode: the old files that were in the target dirs when the run started. */
+  replacementOldFiles?: string[];
 }): NotificationEvent {
   const { title, mode, seasons, status, workflowRunId } = input;
   const noCoverage = status === "no_coverage";
@@ -309,6 +321,29 @@ function buildNotification(input: {
       body: formatReportPushText(report),
       createdAt: input.now(),
       trigger: "user",
+      report,
+    };
+  }
+
+  if (mode === "season_wash") {
+    const seasonNumber = seasons[0]?.season.seasonNumber ?? 1;
+    const report = buildWashReport({
+      titleName: title.title,
+      seasonNumber,
+      results: input.replacementResults ?? [],
+      ...(input.replacementOldFiles ? { oldFiles: input.replacementOldFiles } : {}),
+      transferBlockReason: input.transferBlockReason ?? null,
+      searchSourceFaultReason: input.searchSourceFaultReason ?? null,
+      meta: titleMeta,
+    });
+    return {
+      id: `notification_${workflowRunId}`,
+      workflowRunId,
+      kind: report.status === "failed" ? "transfer_failed" : "wash_done",
+      title: report.titleName,
+      body: formatReportPushText(report),
+      createdAt: input.now(),
+      trigger: "scheduled",
       report,
     };
   }

@@ -158,6 +158,9 @@ export interface RunAcquisitionV2Request {
   userRequest?: {
     /** Episodes the user named or that are still pending (movie: ["MOVIE"]). Added to the need. */
     requestedEpisodes: string[];
+    /** A season_wash run: replace these episodes with new files; no rejection step
+     *  (the old files are not rejected, only replaced; ADR 0004). */
+    wash?: { seasonNumber: number };
     prompt: UserRequestPromptInput;
     /** Episode → link key of the copy an earlier replace run put in place (the
      *  episode_sources rows). A rejection of that episode carries the link, so the same
@@ -285,7 +288,7 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
   const rejectedSource: RunAcquisitionV2Request["rejectedLookup"] = request.userRequest?.rejectedStore ?? request.rejectedLookup;
   // A user replace run reads the rejected list strictly (fail closed): its whole point
   // is that a rejected source never comes back. Ordinary runs read it best-effort.
-  const strictRejected = request.userRequest !== undefined;
+  const strictRejected = request.userRequest !== undefined && request.userRequest.wash === undefined;
   // Wrapping HERE (not at the call site) is what makes the pre-warm and every agent
   // searchResources go through the same filter — they all funnel through this adapter.
   const searchProvider = request.jevJudge
@@ -338,7 +341,7 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
   if (userRequest) {
     // The replace tools must never be registered without the rules that go with them;
     // the prompt block renders only when there is a message or a pending episode.
-    if (userRequest.prompt.messages.length === 0 && userRequest.prompt.pending.length === 0) {
+    if (userRequest.prompt.messages.length === 0 && userRequest.prompt.pending.length === 0 && userRequest.wash === undefined) {
       throw new Error("USER_REQUEST_EMPTY: a replace run needs at least one message or pending episode");
     }
     for (const e of userRequest.requestedEpisodes) if (!need.includes(e)) need.push(e);
@@ -459,6 +462,7 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
       ? {
           replace: {
             requestedEpisodes: userRequest.requestedEpisodes,
+            ...(userRequest.wash ? { wash: true } : {}),
             // A message is words to read episodes from (an untagged TV message requests
             // none up front); a pending-only re-check has only its 待换 episodes.
             hasMessages: userRequest.prompt.messages.length > 0,
@@ -877,7 +881,7 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
           replacement: {
             results: [...replaceResults.values()],
             rejected: newlyRejected,
-            oldFiles: [...oldFiles],
+            oldFiles: userRequest.wash ? sandbox.protectedFilePaths() : [...oldFiles],
             identified: sandbox.identifiedThisRun(),
             ...(rejectedPersistFailed ? { rejectedPersistFailed: true } : {}),
           },

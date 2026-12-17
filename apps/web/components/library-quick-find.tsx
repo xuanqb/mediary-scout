@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type JSX, type KeyboardEvent } from "react";
-import { CalendarClock, CheckCircle2, Clock3, LoaderCircle, Search, TriangleAlert, X } from "lucide-react";
+import { CalendarClock, CheckCircle2, Clock3, LoaderCircle, Search, Sparkles, TriangleAlert, X } from "lucide-react";
 // Client components must take the /scope subpath, not the barrel — the barrel
 // drags pg/postgres into the client bundle (see request-state.tsx).
 import { showHref } from "@media-track/workflow/scope";
@@ -317,7 +317,7 @@ function PosterCard({ entry, activeStorageId }: { entry: LibraryWallEntry; activ
   // Completeness and "still airing" are orthogonal: a 缺集 title whose latest
   // season is still releasing shows BOTH ⚠️有缺集 and 追更中 (斗破苍穹), so the
   // blue/indigo "在更" signal isn't swallowed by the warning (parity with 达顿牧场).
-  const badges =
+  const baseBadges =
     entry.state === "reserved"
       ? [{ tone: "blue", icon: CalendarClock, label: "预定（未上映）" }]
       : entry.state === "complete"
@@ -328,6 +328,19 @@ function PosterCard({ entry, activeStorageId }: { entry: LibraryWallEntry; activ
               { tone: "amber", icon: TriangleAlert, label: "有缺集" },
               ...(entry.airing ? [{ tone: "indigo", icon: Clock3, label: "追更中" }] : []),
             ];
+  const badges = entry.washing
+    ? [
+        ...baseBadges,
+        {
+          tone: "indigo",
+          icon: Sparkles,
+          label:
+            entry.washStage === "waiting"
+              ? `洗版中 · 等完结（已播 ${Math.min(entry.washLatestAired ?? 0, entry.washTotalEpisodes ?? 0)}/${entry.washTotalEpisodes ?? 0} 集）`
+              : "洗版中 · 待替换",
+        },
+      ]
+    : baseBadges;
   const posterSrc = entry.posterPath ? tmdbImageUrl(entry.posterPath) : null;
 
   return (

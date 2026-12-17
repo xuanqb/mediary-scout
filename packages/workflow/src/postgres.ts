@@ -73,6 +73,13 @@ import {
   type AgentMemoryScope,
 } from "./agent-memory.js";
 import {
+  seasonWashFromRow,
+  type SeasonWash,
+  type SeasonWashKey,
+  type SeasonWashRow,
+  type SeasonWashStore,
+} from "./season-wash.js";
+import {
   compareUserMessagesCreated,
   episodeSourceFromRow,
   pendingReplacementFromRow,
@@ -264,6 +271,23 @@ const SCHEMA = `
     recorded_at text NOT NULL,
     PRIMARY KEY (account_id, drive, title_key, episode)
   );
+  CREATE TABLE IF NOT EXISTS season_washes (
+    account_id text NOT NULL,
+    drive text NOT NULL DEFAULT '',
+    title_key text NOT NULL,
+    tracked_season_id text NOT NULL,
+    season_number integer NOT NULL,
+    stage text NOT NULL,
+    washed_episodes text NOT NULL DEFAULT '[]',
+    total_episodes integer NOT NULL DEFAULT 0,
+    latest_aired_episode integer NOT NULL DEFAULT 0,
+    requested_at text NOT NULL,
+    created_tracking boolean NOT NULL DEFAULT false,
+    triggered_at text,
+    last_attempt_at text,
+    PRIMARY KEY (account_id, drive, tracked_season_id)
+  );
+  CREATE INDEX IF NOT EXISTS season_washes_work ON season_washes (account_id, drive, title_key);
   CREATE TABLE IF NOT EXISTS account_settings (
     account_id text NOT NULL,
     key text NOT NULL,
@@ -1087,6 +1111,19 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
           [seasonId, storageValue],
         );
         await this.teardownSeasonScoped(client, seasonId, storageValue);
+      }
+
+      // The season washes follow the tracking: an untracked season has nothing to wash.
+      if (seasonNumber === undefined) {
+        await client.query(
+          "DELETE FROM season_washes WHERE account_id = $1 AND drive = $2 AND title_key = $3",
+          [workScope.accountId, workScope.drive, workScope.titleKey],
+        );
+      } else {
+        await client.query(
+          "DELETE FROM season_washes WHERE account_id = $1 AND drive = $2 AND title_key = $3 AND tracked_season_id = ANY($4::text[])",
+          [workScope.accountId, workScope.drive, workScope.titleKey, targetSeasonIds],
+        );
       }
 
       // Clean up this work's pending user-request state too, so it doesn't come
@@ -2198,6 +2235,109 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
       [scope.accountId, scope.drive, scope.titleKey],
     );
     return result.rows.map(episodeSourceFromRow);
+  }
+
+  async createSeasonWash(input: Parameters<SeasonWashStore["createSeasonWash"]>[0]): Promise<SeasonWash> {
+    await this.ensureSchema();
+    await this.pool.query(
+      "INSERT INTO season_washes (account_id, drive, title_key, tracked_season_id, season_number, stage, washed_episodes, total_episodes, latest_aired_episode, requested_at, created_tracking, triggered_at, last_attempt_at) " +
+        "VALUES ($1, $2, $3, $4, $5, $6, '[]', $7, $8, $9, $10, $11, NULL) ON CONFLICT (account_id, drive, tracked_season_id) DO NOTHING",
+      [
+        input.accountId,
+        input.drive,
+        input.titleKey,
+        input.trackedSeasonId,
+        input.seasonNumber,
+        input.stage,
+        input.totalEpisodes,
+        input.latestAiredEpisode,
+        input.now,
+        input.createdTracking === true,
+        input.stage === "pending" ? input.now : null,
+      ],
+    );
+    return (await this.getSeasonWash(input))!;
+  }
+
+  async listSeasonWashes(): Promise<SeasonWash[]> {
+    await this.ensureSchema();
+    const result = await this.pool.query<SeasonWashRow>(
+      "SELECT * FROM season_washes ORDER BY requested_at, tracked_season_id",
+    );
+    return result.rows.map(seasonWashFromRow);
+  }
+
+  async getSeasonWash(key: SeasonWashKey): Promise<SeasonWash | null> {
+    await this.ensureSchema();
+    const result = await this.pool.query<SeasonWashRow>(
+      "SELECT * FROM season_washes WHERE account_id = $1 AND drive = $2 AND tracked_season_id = $3",
+      [key.accountId, key.drive, key.trackedSeasonId],
+    );
+    return result.rows[0] ? seasonWashFromRow(result.rows[0]) : null;
+  }
+
+  async updateSeasonWash(input: Parameters<SeasonWashStore["updateSeasonWash"]>[0]): Promise<SeasonWash | null> {
+    await this.ensureSchema();
+    return this.withTransaction(async (client) => {
+      const current = await client.query<SeasonWashRow>(
+        "SELECT * FROM season_washes WHERE account_id = $1 AND drive = $2 AND tracked_season_id = $3 FOR UPDATE",
+        [input.accountId, input.drive, input.trackedSeasonId],
+      );
+      if (!current.rows[0]) return null;
+      const existing = seasonWashFromRow(current.rows[0]);
+      const { patch } = input;
+      const next: SeasonWash = {
+        ...existing,
+        ...(patch.stage === undefined ? {} : { stage: patch.stage }),
+        ...(patch.washedEpisodes === undefined ? {} : { washedEpisodes: [...new Set(patch.washedEpisodes)] }),
+        ...(patch.totalEpisodes === undefined ? {} : { totalEpisodes: patch.totalEpisodes }),
+        ...(patch.latestAiredEpisode === undefined ? {} : { latestAiredEpisode: patch.latestAiredEpisode }),
+        ...(patch.triggeredAt === undefined ? {} : { triggeredAt: patch.triggeredAt }),
+        ...(patch.lastAttemptAt === undefined ? {} : { lastAttemptAt: patch.lastAttemptAt }),
+      };
+      await client.query(
+        "UPDATE season_washes SET stage = $1, washed_episodes = $2, total_episodes = $3, latest_aired_episode = $4, triggered_at = $5, last_attempt_at = $6 " +
+          "WHERE account_id = $7 AND drive = $8 AND tracked_season_id = $9",
+        [
+          next.stage,
+          JSON.stringify(next.washedEpisodes),
+          next.totalEpisodes,
+          next.latestAiredEpisode,
+          next.triggeredAt,
+          next.lastAttemptAt,
+          input.accountId,
+          input.drive,
+          input.trackedSeasonId,
+        ],
+      );
+      return next;
+    });
+  }
+
+  async deleteSeasonWash(key: SeasonWashKey): Promise<boolean> {
+    await this.ensureSchema();
+    const result = await this.pool.query(
+      "DELETE FROM season_washes WHERE account_id = $1 AND drive = $2 AND tracked_season_id = $3",
+      [key.accountId, key.drive, key.trackedSeasonId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async deleteSeasonWashes(input: Parameters<SeasonWashStore["deleteSeasonWashes"]>[0]): Promise<number> {
+    await this.ensureSchema();
+    if (input.trackedSeasonIds === undefined) {
+      const result = await this.pool.query(
+        "DELETE FROM season_washes WHERE account_id = $1 AND drive = $2 AND title_key = $3",
+        [input.accountId, input.drive, input.titleKey],
+      );
+      return result.rowCount ?? 0;
+    }
+    if (input.trackedSeasonIds.length === 0) return 0;
+    const result = await this.pool.query(
+      "DELETE FROM season_washes WHERE account_id = $1 AND drive = $2 AND title_key = $3 AND tracked_season_id = ANY($4::text[])",
+      [input.accountId, input.drive, input.titleKey, input.trackedSeasonIds],
+    );
+    return result.rowCount ?? 0;
   }
 
   async listLandingSources(input: Parameters<UserRequestStore["listLandingSources"]>[0]): Promise<LandingSource[]> {

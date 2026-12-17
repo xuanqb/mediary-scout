@@ -66,6 +66,13 @@ function movieWebBlock(options: TaskAgentPromptOptions): string {
 function tvLoopGuidance(options: Pick<TaskAgentPromptOptions, "userRequests">): string {
   if (!hasUserRequests(options)) return LOOP_GUIDANCE;
   const [head, ...rest] = LOOP_GUIDANCE.split("\n");
+  if (options.userRequests?.wash) {
+    return [
+      head,
+      "0. Wash run — FIRST STEP: inspectTargetDir to see the current files in this season's directory (the old files stay untouched; never delete or rename them). After the NEW files are moved into the season directory and you have called markObtained for their episodes, call reportReplacement for every target episode, then do step 8.",
+      ...rest,
+    ].join("\n");
+  }
   return [
     head,
     "0. User request run — FIRST STEP: inspectTargetDir, then rejectCurrentSource for every requested episode (one group per episode, all of that episode's file ids — the video and its subtitles — in that one group, e.g. rejectCurrentSource({ rejections: [{ episode: \"S01E13\", fileIds: [\"<id of E13's file>\"] }, { episode: \"S01E24\", fileIds: [\"<id>\"] }], reason }); see USER REQUESTS), before step 1. After step 7 (markObtained), call reportReplacement for every requested episode, then do step 8.",
@@ -295,6 +302,9 @@ function rawSnapshotPointer(options: TaskAgentPromptOptions): string {
   // A user request run has one first step, and it is not this: the copies it rejects are
   // hidden from the snapshot afterwards anyway.
   if (hasUserRequests(options)) {
+    if (options.userRequests?.wash) {
+      return `\n📋 RAW SNAPSHOT (活期文档): The system has already pre-searched the raw keyword (bare title) for you and found ${options.prefetchedCandidateCount} candidates. Right after the FIRST STEP in SEASON WASH (inspectTargetDir), call viewResourceSnapshot() to view this live document — it's free, read-only, contains all the raw candidates (id + title, · 备注:<source note> when provided, and · 发布 YYYY-MM-DD when the post date is known). Do NOT use searchResources to re-search the raw keyword; searchResources is ONLY for 繁体/英文/原名 upgrades when the raw snapshot is insufficient. ${LINK_HISTORY_PROMPT}\n`;
+    }
     return `\n📋 RAW SNAPSHOT (活期文档): The system has already pre-searched the raw keyword (bare title) for you and found ${options.prefetchedCandidateCount} candidates. Right after the FIRST STEP in USER REQUESTS (inspectTargetDir, then rejectCurrentSource), call viewResourceSnapshot() to view this live document — it's free, read-only, contains all the raw candidates (id + title, · 备注:<source note> when provided, and · 发布 YYYY-MM-DD when the post date is known), and no longer shows the copies you rejected. Do NOT use searchResources to re-search the raw keyword; searchResources is ONLY for 繁体/英文/原名 upgrades when the raw snapshot is insufficient. ${LINK_HISTORY_PROMPT}\n`;
   }
   return `\n📋 RAW SNAPSHOT (活期文档): The system has already pre-searched the raw keyword (bare title) for you and found ${options.prefetchedCandidateCount} candidates. Your FIRST step: call viewResourceSnapshot() to view this live document — it's free, read-only, and contains all the raw candidates (id + title, · 备注:<source note> when provided, and · 发布 YYYY-MM-DD when the post date is known). Do NOT use searchResources to re-search the raw keyword; searchResources is ONLY for 繁体/英文/原名 upgrades when the raw snapshot is insufficient. ${LINK_HISTORY_PROMPT}\n`;
@@ -446,7 +456,9 @@ export async function runTvAnimeTaskAgent(request: RunTvAnimeRequest): Promise<A
   // empty list that reads as "nothing to do" (the requested episodes' OLD files are there).
   const missingLine =
     target.missingEpisodes.length === 0 && promptOptions.userRequests
-      ? "(none — this run is for the USER REQUESTS in your instructions)"
+      ? promptOptions.userRequests.wash
+        ? "(none — this run is for the SEASON WASH in your instructions)"
+        : "(none — this run is for the USER REQUESTS in your instructions)"
       : target.missingEpisodes.join(", ");
   const prompt = promptOptions.stagingRecovery
     ? `${STAGING_RECOVERY_PROMPT}\n\nTitle: "${target.title}", ${seasonsLabel}.`
@@ -454,7 +466,9 @@ export async function runTvAnimeTaskAgent(request: RunTvAnimeRequest): Promise<A
 Missing episodes (the coverage need — may span multiple seasons): ${missingLine}.
 If one pack covers multiple seasons, distribute its files in ONE plan with a move per season (moveToSeason({moves:[{season, files:[{fileId,episodeCodes}], fileIds:[subtitleIds]}]})) and take only still-missing episodes — never recopy a season already present. Cover every missing episode with the fewest reliable transfers, keep each season directory clean, mark what truly landed, then finish.${
         promptOptions.userRequests
-          ? "\nUser requests: before you finish, call reportReplacement for every requested episode, then finish (finish is refused until they are all reported — and, for a message without episode tags, until you have identified its episodes with rejectCurrentSource)."
+          ? promptOptions.userRequests.wash
+            ? "\nWash run: before you finish, call reportReplacement for every target episode, then finish (finish is refused until they are all reported). Land NEW files beside the old ones — never delete or rename a file already in the library."
+            : "\nUser requests: before you finish, call reportReplacement for every requested episode, then finish (finish is refused until they are all reported — and, for a message without episode tags, until you have identified its episodes with rejectCurrentSource)."
           : ""
       }`;
   return runAcquisitionAgent({

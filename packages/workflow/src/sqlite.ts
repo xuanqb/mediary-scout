@@ -62,6 +62,13 @@ import {
   userMessageDrive,
 } from "./user-requests.js";
 import { MAGNET_DEAD_LINK_TTL_MS } from "./acquisition-v2/dead-links.js";
+import {
+  seasonWashFromRow,
+  type SeasonWash,
+  type SeasonWashKey,
+  type SeasonWashRow,
+  type SeasonWashStore,
+} from "./season-wash.js";
 import type {
   Account,
   ConnectedStorage,
@@ -314,6 +321,23 @@ export const SQLITE_SCHEMA = `
     recorded_at text NOT NULL,
     PRIMARY KEY (account_id, drive, title_key, episode)
   );
+  CREATE TABLE IF NOT EXISTS season_washes (
+    account_id text NOT NULL,
+    drive text NOT NULL DEFAULT '',
+    title_key text NOT NULL,
+    tracked_season_id text NOT NULL,
+    season_number integer NOT NULL,
+    stage text NOT NULL,
+    washed_episodes text NOT NULL DEFAULT '[]',
+    total_episodes integer NOT NULL DEFAULT 0,
+    latest_aired_episode integer NOT NULL DEFAULT 0,
+    requested_at text NOT NULL,
+    created_tracking integer NOT NULL DEFAULT 0,
+    triggered_at text,
+    last_attempt_at text,
+    PRIMARY KEY (account_id, drive, tracked_season_id)
+  );
+  CREATE INDEX IF NOT EXISTS season_washes_work ON season_washes (account_id, drive, title_key);
   CREATE TABLE IF NOT EXISTS accounts (
     id text PRIMARY KEY,
     username text UNIQUE NOT NULL,
@@ -1206,6 +1230,18 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
             )
             .run(seasonId, storageValue);
           this.teardownSeasonScoped(seasonId, storageValue);
+        }
+
+        // The season washes follow the tracking: an untracked season has nothing to wash.
+        if (seasonNumber === undefined) {
+          this.db
+            .prepare("DELETE FROM season_washes WHERE account_id = ? AND drive = ? AND title_key = ?")
+            .run(accountId, drive, titleKey);
+        } else {
+          this.db
+            .prepare("DELETE FROM season_washes WHERE account_id = ? AND drive = ? AND title_key = ? AND tracked_season_id IN (" +
+              targetSeasonIds.map(() => "?").join(", ") + ")")
+            .run(accountId, drive, titleKey, ...targetSeasonIds);
         }
 
         // Clean up this work's pending user-request state too, so it doesn't come
@@ -2398,6 +2434,98 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
       .prepare("SELECT * FROM episode_sources WHERE account_id = ? AND drive = ? AND title_key = ? ORDER BY episode")
       .all(scope.accountId, scope.drive, scope.titleKey) as EpisodeSourceRow[];
     return rows.map(episodeSourceFromRow);
+  }
+
+  async createSeasonWash(input: Parameters<SeasonWashStore["createSeasonWash"]>[0]): Promise<SeasonWash> {
+    this.db
+      .prepare(
+        "INSERT INTO season_washes (account_id, drive, title_key, tracked_season_id, season_number, stage, washed_episodes, total_episodes, latest_aired_episode, requested_at, created_tracking, triggered_at, last_attempt_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, NULL) ON CONFLICT(account_id, drive, tracked_season_id) DO NOTHING",
+      )
+      .run(
+        input.accountId,
+        input.drive,
+        input.titleKey,
+        input.trackedSeasonId,
+        input.seasonNumber,
+        input.stage,
+        input.totalEpisodes,
+        input.latestAiredEpisode,
+        input.now,
+        input.createdTracking === true ? 1 : 0,
+        input.stage === "pending" ? input.now : null,
+      );
+    return (await this.getSeasonWash(input))!;
+  }
+
+  async listSeasonWashes(): Promise<SeasonWash[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM season_washes ORDER BY requested_at, tracked_season_id")
+      .all() as SeasonWashRow[];
+    return rows.map(seasonWashFromRow);
+  }
+
+  async getSeasonWash(key: SeasonWashKey): Promise<SeasonWash | null> {
+    const row = this.db
+      .prepare("SELECT * FROM season_washes WHERE account_id = ? AND drive = ? AND tracked_season_id = ?")
+      .get(key.accountId, key.drive, key.trackedSeasonId) as SeasonWashRow | undefined;
+    return row ? seasonWashFromRow(row) : null;
+  }
+
+  async updateSeasonWash(input: Parameters<SeasonWashStore["updateSeasonWash"]>[0]): Promise<SeasonWash | null> {
+    const current = await this.getSeasonWash(input);
+    if (!current) return null;
+    const { patch } = input;
+    const next: SeasonWash = {
+      ...current,
+      ...(patch.stage === undefined ? {} : { stage: patch.stage }),
+      ...(patch.washedEpisodes === undefined ? {} : { washedEpisodes: [...new Set(patch.washedEpisodes)] }),
+      ...(patch.totalEpisodes === undefined ? {} : { totalEpisodes: patch.totalEpisodes }),
+      ...(patch.latestAiredEpisode === undefined ? {} : { latestAiredEpisode: patch.latestAiredEpisode }),
+      ...(patch.triggeredAt === undefined ? {} : { triggeredAt: patch.triggeredAt }),
+      ...(patch.lastAttemptAt === undefined ? {} : { lastAttemptAt: patch.lastAttemptAt }),
+    };
+    this.db
+      .prepare(
+        "UPDATE season_washes SET stage = ?, washed_episodes = ?, total_episodes = ?, latest_aired_episode = ?, triggered_at = ?, last_attempt_at = ? " +
+          "WHERE account_id = ? AND drive = ? AND tracked_season_id = ?",
+      )
+      .run(
+        next.stage,
+        JSON.stringify(next.washedEpisodes),
+        next.totalEpisodes,
+        next.latestAiredEpisode,
+        next.triggeredAt,
+        next.lastAttemptAt,
+        input.accountId,
+        input.drive,
+        input.trackedSeasonId,
+      );
+    return next;
+  }
+
+  async deleteSeasonWash(key: SeasonWashKey): Promise<boolean> {
+    const result = this.db
+      .prepare("DELETE FROM season_washes WHERE account_id = ? AND drive = ? AND tracked_season_id = ?")
+      .run(key.accountId, key.drive, key.trackedSeasonId);
+    return result.changes > 0;
+  }
+
+  async deleteSeasonWashes(input: Parameters<SeasonWashStore["deleteSeasonWashes"]>[0]): Promise<number> {
+    if (input.trackedSeasonIds === undefined) {
+      const result = this.db
+        .prepare("DELETE FROM season_washes WHERE account_id = ? AND drive = ? AND title_key = ?")
+        .run(input.accountId, input.drive, input.titleKey);
+      return result.changes;
+    }
+    if (input.trackedSeasonIds.length === 0) return 0;
+    const placeholders = input.trackedSeasonIds.map(() => "?").join(", ");
+    const result = this.db
+      .prepare(
+        `DELETE FROM season_washes WHERE account_id = ? AND drive = ? AND title_key = ? AND tracked_season_id IN (${placeholders})`,
+      )
+      .run(input.accountId, input.drive, input.titleKey, ...input.trackedSeasonIds);
+    return result.changes;
   }
 
   async listLandingSources(input: Parameters<UserRequestStore["listLandingSources"]>[0]): Promise<LandingSource[]> {

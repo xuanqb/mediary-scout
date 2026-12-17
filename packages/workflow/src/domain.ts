@@ -25,7 +25,10 @@ export type LatestAiredSource = "metadata" | "manual" | "unknown";
 export type AirStatus = "aired" | "unaired" | "unknown";
 export type MetadataStatus = "confirmed" | "provider_ahead" | "storage_only";
 /** `replace_request` = a user message asking the agent to swap a bad resource
- *  (packages/workflow/src/replace-request.ts); it covers every tracked season. */
+ *  (packages/workflow/src/replace-request.ts); it covers every tracked season.
+ * `season_wash` = a season-level wash (packages/workflow/src/season-wash.ts):
+ *  waits until the whole season aired, then replaces every in-scope episode with a
+ *  new file. ADR 0004. */
 /** `staging_recovery` = a silent janitor run that judges one leftover staging dir.
  *  Users never see it (no notification, no activity row). */
 export type WorkflowKind =
@@ -34,6 +37,7 @@ export type WorkflowKind =
   | "type3_monitor"
   | "movie_init"
   | "replace_request"
+  | "season_wash"
   | "staging_recovery";
 
 /** Runs of this kind stay off every user-facing list (activity, library, show page). */

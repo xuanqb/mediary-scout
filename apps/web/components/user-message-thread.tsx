@@ -86,6 +86,11 @@ export interface UserMessageThreadProps {
   nextPatrol: string;
   /** Episode codes in the library (TV): the picker's cells. [] for a film. */
   episodes: string[];
+  /** Seasons currently being washed (ADR 0004): their episodes pause replacement messages. */
+  washSeasonNumbers?: number[] | undefined;
+  /** Every tracked season of the work is washing: the whole composer is disabled. */
+  washComposerDisabled?: boolean | undefined;
+  washNotice?: string | null | undefined;
   /** Server "now", so the server render and hydration write the same times. */
   now: string;
 }
@@ -111,7 +116,17 @@ async function savedOr(action: () => Promise<{ success: boolean; message?: strin
   return (r.ok && r.value.message) || fallback;
 }
 
-function ThreadForOneWork({ work, view, run, nextPatrol, episodes, now }: UserMessageThreadProps) {
+function ThreadForOneWork({
+  work,
+  view,
+  run,
+  nextPatrol,
+  episodes,
+  now,
+  washSeasonNumbers,
+  washComposerDisabled,
+  washNotice,
+}: UserMessageThreadProps) {
   const router = useRouter();
   const [sending, startSend] = useTransition();
   const [acting, startAct] = useTransition();
@@ -200,7 +215,12 @@ function ThreadForOneWork({ work, view, run, nextPatrol, episodes, now }: UserMe
   const open = focused || draft !== "" || tags.length > 0 || picking;
   // Under an answer the composer folds into 「再留一条」 (mockup ⑤); otherwise it is always there.
   const composerShown = last?.kind !== "answered" || revealed || open || holdOpen;
-  const canPick = !movie && episodes.length > 0;
+  const washingSeasons = new Set(washSeasonNumbers ?? []);
+  const selectableEpisodes = episodes.filter((code) => {
+    const match = /^S(\d+)E\d+$/.exec(code);
+    return match === null || !washingSeasons.has(Number(match[1]));
+  });
+  const canPick = !movie && selectableEpisodes.length > 0;
   const editingId = editing && view.messages.some((m) => m.id === editing.id && m.status === "pending") ? editing.id : null;
 
   useEffect(() => setMounted(true), []);
@@ -553,7 +573,7 @@ function ThreadForOneWork({ work, view, run, nextPatrol, episodes, now }: UserMe
   };
 
   const meta = last?.kind === "answered" && last.processedAt ? answeredMeta(last.processedAt, now) : "";
-  const pickGroups = picking ? groupEpisodesBySeason(episodes) : [];
+  const pickGroups = picking ? groupEpisodesBySeason(selectableEpisodes) : [];
 
   return (
     <>
@@ -596,6 +616,10 @@ function ThreadForOneWork({ work, view, run, nextPatrol, episodes, now }: UserMe
         {run.running && !exchanges.some((e) => e.kind === "working") ? renderWorking("正在接着找待换的集", "working-pending") : null}
         {composerShown ? (
           <div className={`um-compose${view.messages.length > 0 ? " is-below" : ""}`} onFocus={() => setFocused(true)} onBlur={onComposeBlur}>
+            {washComposerDisabled ? (
+              <p className="um-wash-hint">{washNotice ?? "洗版中，播完后会统一更换；如需现在换请先取消洗版。"}</p>
+            ) : (
+            <>
             <div className={`um-composer${open ? " is-open" : ""}`} onMouseDown={onComposerMouseDown}>
               <textarea
                 ref={textareaRef}
@@ -675,6 +699,8 @@ function ThreadForOneWork({ work, view, run, nextPatrol, episodes, now }: UserMe
                 ))}
               </div>
             ) : null}
+            </>
+            )}
           </div>
         ) : null}
         {error ? (

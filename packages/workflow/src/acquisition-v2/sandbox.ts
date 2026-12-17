@@ -344,6 +344,10 @@ export interface TaskSandboxOptions {
    *  per-episode outcomes. Absent = the replace tools refuse. */
   replace?: {
     requestedEpisodes: string[];
+    /** A season_wash run (ADR 0004): every requested episode is to be replaced with
+     *  a NEW file; there is no current-source rejection step (the old files stay and
+     *  are not put on the rejected list). */
+    wash?: boolean;
     /** Whether the run carries at least one user message (false = a pending-only
      *  re-check of 待换 episodes). With a message and nothing requested at all,
      *  declareFinish refuses until the agent has identified at least one episode. */
@@ -1992,6 +1996,19 @@ export class TaskSandbox {
     return this.replace !== undefined;
   }
 
+  /** Whether this run is a season wash (no rejection step). */
+  isWash(): boolean {
+    return this.replace?.wash === true;
+  }
+
+  /** Paths (relative to the library dir) of every file that was in a target dir when
+   *  the run started — the old copies a wash leaves for the user to delete. */
+  protectedFilePaths(): string[] {
+    return [...this.protectedFiles.values()].map(({ file, dirLabel }) =>
+      dirLabel ? `${dirLabel}/${file.path}` : file.path,
+    );
+  }
+
   /** Whether the agent identified at least one episode in THIS run: a successful
    *  rejectCurrentSource (a rejection, or the declaration that an episode has no file
    *  here). Being requested up front (a tag, a 待换 row) is not identifying — nothing
@@ -2037,6 +2054,8 @@ export class TaskSandbox {
    *  Global hatch: the target dirs held no file at all when the run started. */
   private assertRejectedFirst(): void {
     if (!this.replace) return;
+    // A wash run has nothing to reject: the old files are kept, not refused.
+    if (this.replace.wash === true) return;
     if (this.protectedCaptured && this.protectedFiles.size === 0) return;
     const requested = this.replace.requestedEpisodes;
     if (requested.length === 0) {
@@ -2149,7 +2168,9 @@ export class TaskSandbox {
   async rejectCurrentSource(
     input: { rejections: Array<{ episode?: string; fileIds: string[] }>; reason: string },
   ): Promise<{ rejected: number; declaredNoFile?: string[] }> {
-    if (!this.replace || !this.storage) throw new Error("SANDBOX_NO_REPLACE: this run has no user request");
+    if (!this.replace || !this.storage || this.replace.wash === true) {
+      throw new Error("SANDBOX_NO_REPLACE: this run has no user request");
+    }
     const groups = input.rejections ?? [];
     if (groups.length === 0) {
       throw new Error("SANDBOX_NO_FILES: pass rejections, each with the fileIds of that episode's current copy (from inspectTargetDir)");

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { queueCandidateSeries, queueCandidateTracking, reserveCandidate } from "../lib/workflow-runtime";
 import type { LibraryDirNames } from "../lib/workflow-runtime";
 import { assertNotDemo } from "../lib/demo-mode";
+import { userMessageDrive } from "@media-track/workflow";
 
 /**
  * Acquire-time LLM pre-check (issue #52) — NARROWED with the shipped free preset:
@@ -470,6 +471,49 @@ export async function requestRemainingAction(input: {
   revalidatePath(`/show/${input.tmdbId}`);
   revalidatePath("/");
   return { status: "requested", message: "剩余季已加入后台队列。" };
+}
+
+export interface SeasonWashRequestResult {
+  status: "queued" | "already_washing" | "blocked" | "already_running" | "unsupported";
+  message: string;
+}
+
+/** 登记洗版：已追踪季直接挂洗版记录；未追踪季先建追踪锚点。全季播完后由巡检执行。 */
+export async function requestSeasonWashAction(input: {
+  tmdbId: number;
+  seasonNumber: number;
+  storageId: string | undefined;
+}): Promise<SeasonWashRequestResult> {
+  assertNotDemo();
+  const preflight = await acquireLlmNotConfigured();
+  if (preflight) {
+    return { status: "unsupported", message: preflight.message };
+  }
+  const { queueSeasonWash } = await import("../lib/workflow-runtime");
+  const result = await queueSeasonWash(input.tmdbId, input.seasonNumber, input.storageId);
+  if (result.status === "queued") {
+    revalidatePath(`/show/${input.tmdbId}`);
+    revalidatePath("/");
+  }
+  return result;
+}
+
+/** 取消洗版：保留已换好的文件；专为洗版才追踪且无文件时一并取消该季追踪。 */
+export async function cancelSeasonWashAction(input: {
+  tmdbId: number;
+  seasonNumber: number;
+  storageId: string | undefined;
+}): Promise<{ status: "cancelled" | "not_found"; message: string }> {
+  assertNotDemo();
+  try {
+    const { cancelSeasonWash } = await import("../lib/workflow-runtime");
+    const result = await cancelSeasonWash(input.tmdbId, input.seasonNumber, input.storageId);
+    revalidatePath(`/show/${input.tmdbId}`);
+    revalidatePath("/");
+    return result;
+  } catch (error) {
+    return { status: "not_found", message: `取消洗版失败：${error instanceof Error ? error.message : String(error)}` };
+  }
 }
 
 export async function untrackTitleAction(input: {
@@ -1359,6 +1403,37 @@ export async function postUserMessageAction(
     if (!work) return { success: false, message: MESSAGE_NOT_TRACKED };
     const { pickWorkForMessage } = await import("../lib/user-message-server");
     const targetWork = (await pickWorkForMessage({ repo, scope, works, states, episodeTags: input.episodeTags })) ?? work;
+    // 洗版中的季暂停换源留言（ADR 0004）：该季播完后会统一更换；多季作品的其他季照常留言。
+    {
+      const workDrives = new Set(works.map((w) => w.drive));
+      const washingSeasons = new Set(
+        (await repo.listSeasonWashes())
+          .filter(
+            (wash) =>
+              wash.accountId === scope.accountId &&
+              wash.titleKey === work.titleKey &&
+              workDrives.has(wash.drive),
+          )
+          .map((wash) => wash.seasonNumber),
+      );
+      const washBlockedMessage = "洗版中的季暂停换源留言，播完后会统一更换；如需现在换请先取消洗版。";
+      const blockedTags = input.episodeTags.filter((tag) => {
+        const match = /^S(\d+)E\d+$/.exec(tag);
+        return match !== null && washingSeasons.has(Number(match[1]));
+      });
+      if (blockedTags.length > 0) {
+        return { success: false, message: washBlockedMessage };
+      }
+      // Untagged message: refused only when EVERY tracked season of this work is washing.
+      if (input.episodeTags.length === 0 && washingSeasons.size > 0) {
+        const trackedSeasons = states.filter(
+          (s) => s.title.id === work.titleKey && workDrives.has(userMessageDrive(s.connectedStorageId)),
+        );
+        if (trackedSeasons.length > 0 && trackedSeasons.every((s) => washingSeasons.has(s.season.seasonNumber))) {
+          return { success: false, message: washBlockedMessage };
+        }
+      }
+    }
     await repo.createUserMessage({ ...targetWork, body: checked.body, episodeTags: input.episodeTags, now: new Date().toISOString() });
     return { success: true };
   } catch (error) {

@@ -1096,6 +1096,10 @@ export async function runReplaceRequestV2AndPersist(
   },
 ): Promise<BridgedV2Result & Partial<HeldLockRun>> {
   const now = resolveNow(input);
+  // A season_wash run reuses the replace run machinery: one season, every target
+  // episode must be reported (replaced with a NEW file or not_found); old files stay.
+  const washRun = input.userRequest.wash !== undefined;
+  const runKind: WorkflowKind = washRun ? "season_wash" : "replace_request";
   const priorObtained = input.seasons.flatMap((entry) =>
     entry.episodes.filter((episode) => episode.obtained).map((episode) => episode.episodeCode),
   );
@@ -1113,7 +1117,7 @@ export async function runReplaceRequestV2AndPersist(
   }, 0);
   const bridged = await runTvAcquisitionV2({
     title: input.title,
-    mode: "replace",
+    mode: washRun ? "season_wash" : "replace",
     seasons: input.seasons.map(({ season }) => ({
       seasonNumber: season.seasonNumber,
       totalEpisodes: season.totalEpisodes,
@@ -1193,7 +1197,7 @@ export async function runReplaceRequestV2AndPersist(
       season: seasonResult.season,
       workflowRun: {
         id: runId,
-        kind: "replace_request",
+        kind: runKind,
         status: bridged.status,
         trackedSeasonId: seasonResult.season.id,
         startedAt: input.workflowRun.startedAt,
@@ -1262,7 +1266,7 @@ export async function runReplaceRequestV2AndPersist(
       workflowRun: {
         ...run,
         id: input.workflowRun.id,
-        kind: "replace_request",
+        kind: runKind,
         trackedSeasonId: lock.season.id,
         startedAt: input.workflowRun.startedAt,
         auditEvents: [...input.lockAuditEvents, ...bridged.auditEvents],

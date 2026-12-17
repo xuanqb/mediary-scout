@@ -11,6 +11,7 @@ import { BackLink } from "../../../components/back-link";
 import { MovieSynopsis } from "../../../components/movie-synopsis";
 import { RequestTrackButton } from "../../../components/request-track-button";
 import { SeasonDetails } from "../../../components/season-details";
+import { SeasonWashButton } from "../../../components/season-wash-button";
 import { SwapBadgeLive, SwapEpisodeCell, SwapKeepProvider } from "../../../components/swap-keep";
 import {
   RequestRemainingButton,
@@ -190,6 +191,15 @@ function TvHub({
   const libraryEpisodes = view.seasons
     .filter((season) => season.tracked)
     .flatMap((season) => season.episodes.filter((episode) => episode.obtained).map((episode) => episode.episodeCode));
+  const washSeasonNumbers = view.seasons.filter((season) => season.wash !== null).map((season) => season.seasonNumber);
+  const trackedSeasons = view.seasons.filter((season) => season.tracked);
+  const allTrackedWashing = trackedSeasons.length > 0 && trackedSeasons.every((season) => season.wash !== null);
+  const washNotice =
+    washSeasonNumbers.length > 0
+      ? allTrackedWashing
+        ? `第 ${washSeasonNumbers.join("、")} 季洗版中，播完后会统一更换；如需现在换请先取消洗版。`
+        : `第 ${washSeasonNumbers.join("、")} 季洗版中，播完后会统一更换（这几季暂停换源留言）。`
+      : null;
   return (
     <AcquisitionLockProvider>
     <SwapKeepProvider key={`tv:${view.tmdbId}:${storageId ?? ""}`}>
@@ -287,6 +297,9 @@ function TvHub({
           storageId={storageId}
           hasFile={libraryEpisodes.length > 0}
           episodes={libraryEpisodes}
+          washSeasonNumbers={washSeasonNumbers}
+          washComposerDisabled={allTrackedWashing}
+          washNotice={washNotice}
         />
       ) : null}
       {view.aggregate !== "untracked" ? <TitleMemorySection mediaType="tv" tmdbId={view.tmdbId} /> : null}
@@ -484,6 +497,7 @@ function SeasonRow({
   basePath,
   acquiring,
   swap,
+  washBlockedHint,
   demoEntry,
 }: {
   season: TitleHubSeason;
@@ -495,6 +509,8 @@ function SeasonRow({
   acquiring: boolean;
   /** Episodes a user asked to replace that are still 待换 (their old file stays). */
   swap: ReadonlySet<string>;
+  /** Pending 换源 message/待换集: registering a wash is refused until handled. */
+  washBlockedHint: string | null;
   demoEntry?: DemoAcquisitionEntry | undefined;
 }) {
   const startEpisode = season.startEpisode;
@@ -524,6 +540,13 @@ function SeasonRow({
       ) : (
         <span className="hub-badge tone-muted">未追踪</span>
       )}
+      {season.wash ? (
+        <span className="hub-badge tone-indigo">
+          {season.wash.stage === "waiting"
+            ? `洗版中 · 等完结（已播 ${Math.min(season.wash.latestAiredEpisode, season.wash.totalEpisodes)}/${season.wash.totalEpisodes} 集）`
+            : "洗版中 · 待替换"}
+        </span>
+      ) : null}
       <span className="season-cell-progress" aria-hidden>
         {season.tracked ? (
           <>
@@ -561,6 +584,13 @@ function SeasonRow({
             titleAcquiring={acquiring}
             episodeCount={season.totalEpisodes}
             demoEntry={demoEntry}
+          />
+          <SeasonWashButton
+            tmdbId={tmdbId}
+            seasonNumber={season.seasonNumber}
+            storageId={storageId}
+            tracked={false}
+            wash={null}
           />
         </span>
       </li>
@@ -604,6 +634,14 @@ function SeasonRow({
           })}
         </div>
         <div className="season-untrack-row">
+          <SeasonWashButton
+            tmdbId={tmdbId}
+            seasonNumber={season.seasonNumber}
+            storageId={storageId}
+            tracked
+            wash={season.wash}
+            blockedHint={washBlockedHint}
+          />
           <UntrackButton
             tmdbId={tmdbId}
             storageId={storageId}
@@ -659,6 +697,9 @@ async function TitleMessageSection({
   storageId,
   hasFile,
   episodes,
+  washSeasonNumbers,
+  washComposerDisabled,
+  washNotice,
 }: {
   tmdbId: number;
   mediaType: "movie" | "tv";
@@ -666,6 +707,9 @@ async function TitleMessageSection({
   hasFile: boolean;
   /** The picker's cells (TV); [] for a film. */
   episodes: string[];
+  washSeasonNumbers?: number[];
+  washComposerDisabled?: boolean;
+  washNotice?: string | null;
 }) {
   if (isDemoMode()) return null;
   const messages = await loadTitleMessages(tmdbId, mediaType, storageId);
@@ -682,6 +726,9 @@ async function TitleMessageSection({
         run={run}
         nextPatrol={nextPatrolLabel(sweepTimes, beijingDateTime().hhmm)}
         episodes={episodes}
+        washSeasonNumbers={washSeasonNumbers}
+        washComposerDisabled={washComposerDisabled}
+        washNotice={washNotice}
         now={new Date().toISOString()}
       />
     </div>
@@ -700,26 +747,38 @@ async function SeasonRowsWithSwap({
 }) {
   const messages = view.aggregate === "untracked" ? null : await loadTitleMessages(view.tmdbId, "tv", storageId);
   const swap = new Set(messages?.thread.pendingReplacements ?? []);
+  const hasOpenMessage = (messages?.thread.messages ?? []).some(
+    (message) => message.status === "pending" || message.status === "processing",
+  );
   return (
     <>
-      {view.seasons.map((season) => (
-        <SeasonRow
-          key={season.seasonNumber}
-          season={season}
-          tmdbId={view.tmdbId}
-          storageId={storageId}
-          basePath={basePath}
-          acquiring={view.acquiring}
-          swap={swap}
-          demoEntry={{
-            tmdbId: view.tmdbId,
-            title: view.title,
-            year: view.year,
-            type: "tv",
-            posterPath: view.posterPath,
-          }}
-        />
-      ))}
+      {view.seasons.map((season) => {
+        const seasonPrefix = `S${String(season.seasonNumber).padStart(2, "0")}E`;
+        const hasPendingSeason = (messages?.thread.pendingReplacements ?? []).some((episode) => episode.startsWith(seasonPrefix));
+        const washBlockedHint =
+          hasOpenMessage || hasPendingSeason
+            ? "该季有未处理的换源留言或待换集，先处理完或撤回后再洗版。"
+            : null;
+        return (
+          <SeasonRow
+            key={season.seasonNumber}
+            season={season}
+            tmdbId={view.tmdbId}
+            storageId={storageId}
+            basePath={basePath}
+            acquiring={view.acquiring}
+            swap={swap}
+            washBlockedHint={washBlockedHint}
+            demoEntry={{
+              tmdbId: view.tmdbId,
+              title: view.title,
+              year: view.year,
+              type: "tv",
+              posterPath: view.posterPath,
+            }}
+          />
+        );
+      })}
     </>
   );
 }

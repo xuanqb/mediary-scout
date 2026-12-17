@@ -38,6 +38,7 @@ const KIND_LABEL: Record<string, string> = {
   type3_monitor: "巡检追更",
   movie_init: "电影获取",
   replace_request: "换源",
+  season_wash: "洗版",
   staging_recovery: "暂存恢复",
 };
 

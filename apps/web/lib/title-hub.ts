@@ -8,6 +8,7 @@ import {
   isUserVisibleWorkflowKind,
   libraryCategoryOf,
   prepareSeriesTarget,
+  userMessageDrive,
   queueSeriesInitialization,
   queueTrackingInitialization,
   seasonAiredInScope,
@@ -67,6 +68,13 @@ export interface TitleHubSeason {
   inEmbyCount: number;
   trackedSeasonId: string | null;
   episodes: Array<EpisodeStatusCell & { driveBadges?: EpisodeDriveBadge[] }>;
+  /** Active season wash (ADR 0004), when this season is being washed. */
+  wash: {
+    stage: "waiting" | "pending";
+    washedCount: number;
+    totalEpisodes: number;
+    latestAiredEpisode: number;
+  } | null;
 }
 
 export type { TitleAggregateState };
@@ -285,12 +293,26 @@ export async function getTitleHubView(tmdbId: number, storageId?: string): Promi
     ]),
   ].sort((a, b) => a - b);
 
+  const titleKey = dbTitle?.id ?? target?.title.id ?? `tmdb_tv_${tmdbId}`;
+  const driveFilter = scope.connectedStorageId === null ? null : userMessageDrive(scope.connectedStorageId);
+  const washBySeasonId = new Map(
+    (await repository.listSeasonWashes())
+      .filter(
+        (wash) =>
+          wash.accountId === scope.accountId &&
+          wash.titleKey === titleKey &&
+          (driveFilter === null || wash.drive === driveFilter),
+      )
+      .map((wash) => [wash.trackedSeasonId, wash] as const),
+  );
+
   const seasons: TitleHubSeason[] = [];
   for (const seasonNumber of seasonNumbers) {
     const tracked = trackedBySeason.get(seasonNumber);
     const targetSeason = target?.seasons.find((season) => season.seasonNumber === seasonNumber);
     if (tracked) {
       const seasonGroup = statesBySeason.get(seasonNumber) ?? [tracked];
+      const wash = seasonGroup.map((state) => washBySeasonId.get(state.season.id)).find((w) => w !== undefined);
       const view = await getTrackedSeasonStatusView({
         repository,
         trackedSeasonId: tracked.season.id,
@@ -308,10 +330,13 @@ export async function getTitleHubView(tmdbId: number, storageId?: string): Promi
         });
         return driveBadges.length > 0 ? { ...ep, driveBadges } : ep;
       });
-      const totalEpisodes = tracked.season.totalEpisodes;
-      const latestAiredEpisode = tracked.season.latestAiredEpisode;
+      const totalEpisodes = Math.max(tracked.season.totalEpisodes, wash?.totalEpisodes ?? 0);
+      const latestAiredEpisode = Math.min(
+        totalEpisodes,
+        Math.max(tracked.season.latestAiredEpisode, wash?.latestAiredEpisode ?? 0),
+      );
       const startEpisode = seasonStartEpisode(tracked.season);
-      const airedCount = seasonAiredInScope(tracked.season);
+      const airedCount = seasonAiredInScope({ ...tracked.season, totalEpisodes, latestAiredEpisode });
       // view.obtainedCount is already restricted to the subscription range.
       const obtainedCount = view?.obtainedCount ?? 0;
       const allAiredObtained = totalEpisodes > 0 && latestAiredEpisode >= totalEpisodes && obtainedCount >= airedCount;
@@ -328,6 +353,14 @@ export async function getTitleHubView(tmdbId: number, storageId?: string): Promi
         inEmbyCount: view?.inEmbyCount ?? 0,
         trackedSeasonId: tracked.season.id,
         episodes: episodesWithBadges,
+        wash: wash
+          ? {
+              stage: wash.stage,
+              washedCount: wash.washedEpisodes.length,
+              totalEpisodes: wash.totalEpisodes,
+              latestAiredEpisode: wash.latestAiredEpisode,
+            }
+          : null,
       });
     } else if (targetSeason) {
       seasons.push({
@@ -342,6 +375,7 @@ export async function getTitleHubView(tmdbId: number, storageId?: string): Promi
         inEmbyCount: 0,
         trackedSeasonId: null,
         episodes: [],
+        wash: null,
       });
     }
   }
@@ -595,6 +629,11 @@ export interface LibraryWallEntry {
   /** Orthogonal to `state`: still releasing. A `partial` + `airing` card shows
    *  both ⚠️有缺集 and 追更中. */
   airing: boolean;
+  /** Any season of this title is being washed (洗版中, ADR 0004). */
+  washing?: boolean;
+  washStage?: "waiting" | "pending" | null;
+  washLatestAired?: number;
+  washTotalEpisodes?: number;
 }
 
 export interface LibraryTypeCounts {
@@ -612,6 +651,12 @@ export async function getLibraryWall(storageId?: string): Promise<LibraryWallEnt
   const now = new Date().toISOString();
   const states = await repository.listTrackedSeasonStates(scope);
   const byTitle = new Map<number, typeof states>();
+  const washDriveFilter = scope.connectedStorageId === null ? null : userMessageDrive(scope.connectedStorageId);
+  const washBySeasonId = new Map(
+    (await repository.listSeasonWashes())
+      .filter((wash) => wash.accountId === scope.accountId && (washDriveFilter === null || wash.drive === washDriveFilter))
+      .map((wash) => [wash.trackedSeasonId, wash] as const),
+  );
   for (const state of states) {
     const list = byTitle.get(state.title.tmdbId) ?? [];
     list.push(state);
@@ -693,6 +738,18 @@ export async function getLibraryWall(storageId?: string): Promise<LibraryWallEnt
         return at > latest ? at : latest;
       }, ""),
     );
+    let washStage: "waiting" | "pending" | null = null;
+    let washLatestAired = 0;
+    let washTotalEpisodes = 0;
+    for (const seasonStates of bySeasonNum.values()) {
+      for (const s of seasonStates) {
+        const wash = washBySeasonId.get(s.season.id);
+        if (!wash) continue;
+        washStage = washStage === "pending" || wash.stage === "pending" ? "pending" : "waiting";
+        washLatestAired = Math.max(washLatestAired, wash.latestAiredEpisode);
+        washTotalEpisodes = Math.max(washTotalEpisodes, wash.totalEpisodes);
+      }
+    }
     // An unreleased movie is 预定 (reserved), not 有缺集 — its anchor reads aired=1
     // but it simply hasn't come out yet.
     const unreleased = title.type === "movie" && isMovieUnreleased(title.releaseDate, now);
@@ -710,6 +767,9 @@ export async function getLibraryWall(storageId?: string): Promise<LibraryWallEnt
       releaseDate: title.releaseDate ?? null,
       state: libraryWallState({ obtained: covered, aired, anyActive, unreleased }),
       airing: libraryWallAiring({ anyActive, unreleased }),
+      washing: washStage !== null,
+      washStage,
+      ...(washStage === null ? {} : { washLatestAired, washTotalEpisodes }),
     });
   }
   return entries.sort((a, b) => {
@@ -743,7 +803,10 @@ export async function getInProgressTitles(storageId?: string): Promise<InProgres
   const repository = getWorkflowRepository();
   const scope = await getActiveWorkspaceScope(storageId);
   const active = (await repository.listActiveWorkflowRuns(scope)).filter(
-    (snapshot) => snapshot.workflowRun.kind !== "replace_request" && isUserVisibleWorkflowKind(snapshot.workflowRun.kind),
+    (snapshot) =>
+      snapshot.workflowRun.kind !== "replace_request" &&
+      snapshot.workflowRun.kind !== "season_wash" &&
+      isUserVisibleWorkflowKind(snapshot.workflowRun.kind),
   );
   const byTmdb = new Map<number, InProgressTitle>();
   for (const snapshot of active) {
