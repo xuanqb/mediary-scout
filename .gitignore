@@ -48,6 +48,7 @@ docs/blog/
 .omo/
 .playwright-cli/
 .superpowers/
+.workbuddy/
 .wrangler/
 .worktrees/
 
