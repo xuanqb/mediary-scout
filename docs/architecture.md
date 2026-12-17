@@ -45,7 +45,7 @@ npm run lint
 npm run typecheck        # 依次跑 packages / apps/web / workers/tmdb-proxy 三个 tsc 项目
 npm test                 # vitest 全量
 npm run build:web        # Next 生产构建（无数据库也能编过）
-npm run check            # = build:workflow + lint + typecheck + test
+npm run check            # = build:workflow + lint + typecheck + build:web（空库）+ test
 ```
 
 - 单测失败时用 `npx vitest run <文件>` 复跑；要程序化看失败名单用 `--reporter=json --outputFile=...`，不要反复全量重跑。

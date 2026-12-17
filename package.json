@@ -16,7 +16,7 @@
     "typecheck:packages": "tsc --noEmit",
     "typecheck:web": "tsc --project apps/web/tsconfig.json --noEmit",
     "typecheck:workers": "tsc --project workers/tmdb-proxy/tsconfig.json --noEmit",
-    "check": "npm run build:workflow && npm run lint && npm run typecheck && npm test",
+    "check": "npm run build:workflow && npm run lint && npm run typecheck && MEDIA_TRACK_POSTGRES_URL= npm run build:web && npm test",
     "lint": "eslint . --max-warnings 0"
   },
   "engines": {
