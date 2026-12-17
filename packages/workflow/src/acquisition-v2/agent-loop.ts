@@ -629,7 +629,7 @@ export async function runAcquisitionAgent(
 
 // ── Agent memory reflection ─────────────────────────────────────────────────
 // After the acquisition loop, one short turn lets the agent write down what is worth
-// keeping for next time (design: docs/superpowers/specs/2026-09-25-agent-memory-design.md).
+// keeping for next time (design: docs/specs/2026-09-25-agent-memory-design.md).
 // It gets a digest of FACTS built by code (not the model's recollection) and ONLY the
 // three memory tools — no drive, no search — so it has no side effects beyond memory.
 

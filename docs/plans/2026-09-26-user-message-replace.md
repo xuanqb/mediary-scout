@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript、Next.js 15（`cacheComponents`）、AI SDK `generateText` 工具循环、Postgres / SQLite（better-sqlite3）/ InMemory 三套仓库、vitest。
 
-**Spec:** `docs/superpowers/specs/2026-09-26-user-message-replace-design.md`。**设计稿：** `docs/superpowers/design/2026-09-26-user-message-mockup.html`（UI 的像素标准）。
+**Spec:** `docs/specs/2026-09-26-user-message-replace-design.md`。**设计稿：** `docs/design/2026-09-26-user-message-mockup.html`（UI 的像素标准）。
 
 **工作目录：** `/Users/dirtyfancy/projects/media-track/.claude/worktrees/user-message`（分支 `feat/user-message`，基于 origin/main 9b56b37）。所有命令都在这个目录下执行，**用绝对路径**，shell 的 cwd 会被重置回主 checkout。
 
@@ -114,7 +114,7 @@ Expected: FAIL，`Cannot find module '../src/user-requests.js'`。
  * replace_request for that work: the agent reads the message, rejects the current
  * source, finds a DIFFERENT one and lands it beside the old file (never deletes it).
  * Episodes it could not replace stay "待换" and every later patrol keeps looking.
- * Design: docs/superpowers/specs/2026-09-26-user-message-replace-design.md.
+ * Design: docs/specs/2026-09-26-user-message-replace-design.md.
  */
 
 export type UserMessageStatus = "pending" | "processing" | "done" | "withdrawn";
@@ -1638,7 +1638,7 @@ Expected: FAIL（`userRequest` 不被识别 / `result.replacement` undefined）�
 `RunAcquisitionV2Request` 加：
 
 ```ts
-  /** A replace_request run (user message). See docs/superpowers/specs/2026-09-26-user-message-replace-design.md. */
+  /** A replace_request run (user message). See docs/specs/2026-09-26-user-message-replace-design.md. */
   userRequest?: {
     /** Episodes the user named or that are still pending (movie: ["MOVIE"]). Added to the need. */
     requestedEpisodes: string[];
@@ -2172,7 +2172,7 @@ export async function untrackTrackedTitle(
 - Create: `apps/web/components/user-message-thread.tsx`、`apps/web/lib/user-message-state.ts`、`apps/web/lib/user-message-state.test.ts`
 - Modify: `apps/web/app/show/[tmdbId]/page.tsx`（`TitleMessageSection`，位置：季列表之后、`TitleMemorySection` 之前；电影在 `TitleMemorySection` 之前）、`apps/web/app/globals.css`
 
-**像素标准是设计稿** `docs/superpowers/design/2026-09-26-user-message-mockup.html`：把其中 `.thread / .composer / .chips / .chip.ep-tag / .go / .msg / .av / .who / .status / .msg-actions / .eq / .ticker / .tracks / .track / .keep / .oldfile / .copy / .reply-foot / .toast / .movie-state / .earlier` 的规则搬进 `globals.css`，**全部加前缀 `um-`** 以免和现有类冲突（`.thread` → `.um-thread` 等），颜色一律用 `globals.css` 已有的 CSS 变量，不写死十六进制（设计稿里的 `#3be477` 悬停绿、`#2e2e2e` chip 悬停，在 `:root` 新增 `--accent-hover`、`--bg-chip-hover` 两个变量后引用）。选集格子选中态用 `--info` 蓝，集数标签和「现在处理」用 `--accent` 绿（用户确认过的配色）。
+**像素标准是设计稿** `docs/design/2026-09-26-user-message-mockup.html`：把其中 `.thread / .composer / .chips / .chip.ep-tag / .go / .msg / .av / .who / .status / .msg-actions / .eq / .ticker / .tracks / .track / .keep / .oldfile / .copy / .reply-foot / .toast / .movie-state / .earlier` 的规则搬进 `globals.css`，**全部加前缀 `um-`** 以免和现有类冲突（`.thread` → `.um-thread` 等），颜色一律用 `globals.css` 已有的 CSS 变量，不写死十六进制（设计稿里的 `#3be477` 悬停绿、`#2e2e2e` chip 悬停，在 `:root` 新增 `--accent-hover`、`--bg-chip-hover` 两个变量后引用）。选集格子选中态用 `--info` 蓝，集数标签和「现在处理」用 `--accent` 绿（用户确认过的配色）。
 
 - [ ] **Step 1：纯函数测试**（`user-message-state.test.ts`）
 

@@ -35,7 +35,7 @@ import {
  * or an earlier request left episodes 待换. One run covers every tracked season of the
  * work on one drive (the message is about the whole work), holds a title-level lock,
  * and is queued by the patrol (Task 11), by "现在处理", or by the idle-queue scan for
- * urgent messages. Design: docs/superpowers/specs/2026-09-26-user-message-replace-design.md.
+ * urgent messages. Design: docs/specs/2026-09-26-user-message-replace-design.md.
  */
 
 /** The tracked states of ONE work on ONE drive (all seasons, or the movie anchor). */

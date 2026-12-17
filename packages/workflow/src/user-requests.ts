@@ -6,7 +6,7 @@
  * replace_request for that work: the agent reads the message, rejects the current
  * source, finds a DIFFERENT one and lands it beside the old file (never deletes it).
  * Episodes it could not replace stay "待换" and every later patrol keeps looking.
- * Design: docs/superpowers/specs/2026-09-26-user-message-replace-design.md.
+ * Design: docs/specs/2026-09-26-user-message-replace-design.md.
  */
 
 export type UserMessageStatus = "pending" | "processing" | "done" | "withdrawn";

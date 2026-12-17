@@ -2,7 +2,7 @@
  * Server-side logic behind a work's message card on the detail page: which work a
  * message belongs to, the thread the card shows, and when the next patrol comes. Kept
  * apart from the server actions so it can be unit-tested against a plain repository.
- * Design: docs/superpowers/specs/2026-09-26-user-message-replace-design.md.
+ * Design: docs/specs/2026-09-26-user-message-replace-design.md.
  */
 import {
   userMessageDrive,

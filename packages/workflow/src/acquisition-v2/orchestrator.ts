@@ -114,7 +114,7 @@ export interface RunAcquisitionV2Request {
   jevJudge?: JevJudge;
   /** Per-tool-call live progress for the activity page (best-effort). */
   onProgress?: (event: AgentToolEvent) => void;
-  /** Agent memory (design: docs/superpowers/specs/2026-09-25-agent-memory-design.md).
+  /** Agent memory (design: docs/specs/2026-09-25-agent-memory-design.md).
    *  Present + target.tmdbId known → this work's memory is injected into the prompt
    *  and a post-run reflection turn may write/update/delete it. Every memory step is
    *  best-effort: a failing store never affects the acquisition. */
@@ -154,7 +154,7 @@ export interface RunAcquisitionV2Request {
   titleResearch?: { web: { llmBaseURL?: string; llmApiKey?: string; timeoutMs?: number; limit?: number } };
   /** Ordered active drives for this account in unified multi-drive mode. */
   drives?: AcquisitionDriveContext[];
-  /** A replace_request run (user message). See docs/superpowers/specs/2026-09-26-user-message-replace-design.md. */
+  /** A replace_request run (user message). See docs/specs/2026-09-26-user-message-replace-design.md. */
   userRequest?: {
     /** Episodes the user named or that are still pending (movie: ["MOVIE"]). Added to the need. */
     requestedEpisodes: string[];

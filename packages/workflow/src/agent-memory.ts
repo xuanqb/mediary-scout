@@ -9,7 +9,7 @@
  *    it, so a run can only ever write the memory of the work it is working on.
  *  - "global": shared by every run of the account (drive/source quirks, general
  *    search technique).
- * Design: docs/superpowers/specs/2026-09-25-agent-memory-design.md.
+ * Design: docs/specs/2026-09-25-agent-memory-design.md.
  */
 
 export type AgentMemoryScope = "title" | "global";

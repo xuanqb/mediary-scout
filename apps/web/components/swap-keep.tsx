@@ -9,7 +9,7 @@ import { swapBadgeLabel } from "../lib/user-message-state";
  * state, the badge gone. The season grid and the badge are server-rendered, so the
  * episodes a 不换了 took are shared through this context: the message card adds and
  * removes them, the two small client pieces below read them.
- * Design: docs/superpowers/specs/2026-09-26-user-message-replace-design.md §6.
+ * Design: docs/specs/2026-09-26-user-message-replace-design.md §6.
  */
 interface SwapKeepState {
   /** Episodes a 不换了 took, drawn kept until the server's own render has taken over

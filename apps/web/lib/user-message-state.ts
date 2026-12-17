@@ -2,8 +2,8 @@
  * Pure helpers behind the message card on a work's detail page (components/user-message-thread.tsx).
  * The card is a client component: nothing here imports the workflow package at runtime
  * (it pulls in the database drivers) — types only.
- * Design: docs/superpowers/specs/2026-09-26-user-message-replace-design.md · pixel standard:
- * docs/superpowers/design/2026-09-26-user-message-mockup.html.
+ * Design: docs/specs/2026-09-26-user-message-replace-design.md · pixel standard:
+ * docs/design/2026-09-26-user-message-mockup.html.
  */
 // The narrow subpath, NOT the root barrel: client components import this module, and
 // the barrel `export *`s ./postgres.js (pg) — see request-track-button.tsx. user-requests

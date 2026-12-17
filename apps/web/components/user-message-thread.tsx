@@ -1,7 +1,7 @@
 "use client";
 
 /* Hallmark · component: user-message thread (work detail page) · genre: modern-minimal
- * theme: project (apps/web/DESIGN.md, Spotify) · pixel standard: docs/superpowers/design/2026-09-26-user-message-mockup.html
+ * theme: project (apps/web/DESIGN.md, Spotify) · pixel standard: docs/design/2026-09-26-user-message-mockup.html
  * states: resting · composing + chips · picking episodes · waiting for the patrol (修改 / 撤回 / 现在处理) · editing
  * · queued behind a run · processing (equalizer + live activity) · answered (track list · 不换了 + undo toast
  * · copy path) · film 待换 bar · unidentified · rejected list not saved · error */

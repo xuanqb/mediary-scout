@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript (ESM, `.js` import suffix), Vitest 4, npm workspaces. 测试在 `packages/workflow/tests/*.test.ts`；跑单文件用 `npx vitest run <path>`。
 
-**Spec:** `docs/superpowers/specs/2026-09-20-115-subtitle-budget-design.md`（本目录 gitignored，本地可读）。
+**Spec:** `docs/specs/2026-09-20-115-subtitle-budget-design.md`（本目录 gitignored，本地可读）。
 
 ---
 

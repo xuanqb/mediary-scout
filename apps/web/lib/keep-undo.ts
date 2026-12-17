@@ -18,7 +18,7 @@
  * after the navigation: Next forwards the action to the new route, where it fails. The
  * card says so honestly (KEEP_UNDO_FAILED, seen on coming back to the page) and the
  * episode stays kept, as the server has it — nothing is lost without a word.
- * Design: docs/superpowers/specs/2026-09-26-user-message-replace-design.md §6.
+ * Design: docs/specs/2026-09-26-user-message-replace-design.md §6.
  */
 import type { PendingRow } from "./user-message-state";
 

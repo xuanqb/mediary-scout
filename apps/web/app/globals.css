@@ -5033,7 +5033,7 @@ select.setting-control {
 
 /* 给 agent 留言（详情页） */
 /* Hallmark · component: user-message thread · genre: modern-minimal · theme: project (apps/web/DESIGN.md, Spotify)
- * pixel standard: docs/superpowers/design/2026-09-26-user-message-mockup.html (its rules, um- prefixed; colours from
+ * pixel standard: docs/design/2026-09-26-user-message-mockup.html (its rules, um- prefixed; colours from
  * the :root tokens only) · states: resting · composing + chips · picking (blue cells, green tags) · waiting
  * (修改/撤回/现在处理) · editing · queued · processing (equalizer) · answered (track list · 不换了 + undo toast · copy
  * path) · film 待换 bar · unidentified · error. Motion is transform/opacity only and stops under reduced motion. */

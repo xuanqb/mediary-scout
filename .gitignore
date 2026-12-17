@@ -33,7 +33,6 @@ AGENTS.md
 
 # internal working docs — kept on disk for the maintainer's workflow, never published
 docs/PROJECT-STATUS.md
-docs/superpowers/
 docs/incident-*.md
 docs/audit-*.md
 docs/e2e-live-*.md
