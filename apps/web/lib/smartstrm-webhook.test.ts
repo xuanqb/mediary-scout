@@ -49,8 +49,10 @@ import {
   SMARTSTRM_EMBY_REFRESH_SETTING_KEY,
   SMARTSTRM_PENDING_SETTING_KEY,
   buildSmartStrmPayload,
+  clearOpenListTokenCache,
   enqueueSmartStrmForLandings,
   flushDueSmartStrmWebhooks,
+  openListRefreshPaths,
   parseSmartStrmConfig,
   readSmartStrmConfig,
   readSmartStrmDeliveries,
@@ -99,6 +101,7 @@ beforeEach(() => {
   });
   refreshEmbyForAccount.mockReset();
   refreshEmbyForAccount.mockResolvedValue(undefined);
+  clearOpenListTokenCache();
 });
 
 afterEach(() => {
@@ -116,6 +119,9 @@ describe("parseSmartStrmConfig", () => {
       retries: 3,
       incremental: true,
       dirTimeCheck: false,
+      openlistUrl: "",
+      openlistUsername: "",
+      openlistPassword: "",
     });
     expect(parseSmartStrmConfig("not json").enabled).toBe(false);
   });
@@ -528,6 +534,220 @@ describe("flushDueSmartStrmWebhooks", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response('{"code":0}', { status: 200 })));
     await flushDueSmartStrmWebhooks(Date.parse("2026-11-04T10:00:00.000Z"));
     expect(repo.settings.get(`acct:${SMARTSTRM_EMBY_REFRESH_SETTING_KEY}`)).toBeUndefined();
+  });
+
+  describe("OpenList directory cache refresh", () => {
+    function enableOpenList() {
+      saveConfig({
+        openlistUrl: "http://openlist:5244/",
+        openlistUsername: "admin",
+        openlistPassword: "secret",
+      });
+      repo.storages.push({
+        id: "drive-quark",
+        accountId: "acct",
+        provider: "quark",
+        providerUid: "uid-1",
+        label: "夸克",
+        payload: { cookie: "c", libraryDirs: { smartStrm: true, mountPrefix: "/quark" } },
+        rootCid: "r",
+        moviesCid: "m",
+        tvCid: "t",
+        varietyCid: "v",
+        animeCid: "a",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+    }
+
+    function stubOpenListFetch(options: {
+      listStatus?: (path: string) => number;
+      loginFail?: boolean;
+    } = {}) {
+      const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        if (url.endsWith("/api/auth/login")) {
+          return options.loginFail
+            ? new Response(JSON.stringify({ code: 401, message: "bad credentials" }), { status: 200 })
+            : new Response(JSON.stringify({ code: 200, data: { token: "ol-token" } }), { status: 200 });
+        }
+        if (url.endsWith("/api/fs/list")) {
+          const body = JSON.parse(String(init?.body)) as { path: string };
+          const status = options.listStatus?.(body.path) ?? 200;
+          return status === 200
+            ? new Response(JSON.stringify({ code: 200, data: { content: [], total: 0 } }), { status: 200 })
+            : new Response(JSON.stringify({ code: 401, message: "token expired" }), { status: 401 });
+        }
+        return new Response('{"code":0}', { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      return calls;
+    }
+
+    it("refreshes the OpenList directory chain top-down before firing a_task", async () => {
+      enableOpenList();
+      queuePending("2026-11-04T09:59:00.000Z");
+      const calls = stubOpenListFetch();
+
+      expect(await flushDueSmartStrmWebhooks(Date.parse("2026-11-04T10:00:00.000Z"))).toBe(1);
+
+      const urls = calls.map((call) => call.url);
+      expect(urls).toEqual([
+        "http://openlist:5244/api/auth/login",
+        "http://openlist:5244/api/fs/list",
+        "http://openlist:5244/api/fs/list",
+        "http://openlist:5244/api/fs/list",
+        "http://openlist:5244/api/fs/list",
+        "http://smartstrm:8024/webhook/t",
+      ]);
+      const listBodies = calls
+        .filter((call) => call.url.endsWith("/api/fs/list"))
+        .map((call) => JSON.parse(String(call.init?.body)));
+      expect(listBodies.map((body) => body.path)).toEqual([
+        "/quark",
+        "/quark/影视",
+        "/quark/影视/电影",
+        "/quark/影视/电影/示例影片 (2026) {tmdb-1}",
+      ]);
+      for (const body of listBodies) expect(body.refresh).toBe(true);
+      expect((calls[1]!.init?.headers as Record<string, string>).Authorization).toBe("ol-token");
+    });
+
+    it("does not fire a_task when the refresh fails, and retries the task", async () => {
+      enableOpenList();
+      queuePending("2026-11-04T09:59:00.000Z");
+      stubOpenListFetch({
+        listStatus: (path) => (path === "/quark/影视/电影" ? 500 : 200),
+      });
+
+      expect(await flushDueSmartStrmWebhooks(Date.parse("2026-11-04T10:00:00.000Z"))).toBe(0);
+
+      const pending = readPending();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.attempts).toBe(1);
+      const deliveries = await readSmartStrmDeliveries("acct");
+      expect(deliveries).toHaveLength(0);
+    });
+
+    it("logs a failed delivery with the refresh error once retries are exhausted", async () => {
+      enableOpenList();
+      repo.settings.set(`acct:${SMARTSTRM_CONFIG_SETTING_KEY}`, JSON.stringify({
+        enabled: true,
+        url: "http://smartstrm:8024/webhook/t",
+        retries: 0,
+        openlistUrl: "http://openlist:5244",
+        openlistUsername: "admin",
+        openlistPassword: "secret",
+      }));
+      queuePending("2026-11-04T09:59:00.000Z");
+      stubOpenListFetch({ loginFail: true });
+
+      expect(await flushDueSmartStrmWebhooks(Date.parse("2026-11-04T10:00:00.000Z"))).toBe(0);
+
+      expect(readPending()).toEqual([]);
+      const deliveries = await readSmartStrmDeliveries("acct");
+      expect(deliveries[0]).toMatchObject({ status: "failed", taskName: "电影" });
+      expect(deliveries[0]!.detail).toContain("OpenList 登录失败");
+    });
+
+    it("reuses one OpenList login across tasks in the same flush", async () => {
+      enableOpenList();
+      repo.settings.set(
+        `acct:${SMARTSTRM_PENDING_SETTING_KEY}`,
+        JSON.stringify([
+          {
+            id: "task-1",
+            storageId: "drive-quark",
+            category: "movies",
+            title: "示例影片",
+            year: 2026,
+            tmdbId: 1,
+            taskName: "电影",
+            storagePath: "/quark/影视/电影/示例影片 (2026) {tmdb-1}",
+            firstAt: "2026-11-04T10:00:00.000Z",
+            dueAt: "2026-11-04T09:59:00.000Z",
+            attempts: 0,
+          },
+          {
+            id: "task-2",
+            storageId: "drive-quark",
+            category: "tv",
+            title: "示例剧",
+            year: 2026,
+            tmdbId: 2,
+            taskName: "电视剧",
+            storagePath: "/quark/影视/电视剧/示例剧 (2026) {tmdb-2}",
+            firstAt: "2026-11-04T10:00:00.000Z",
+            dueAt: "2026-11-04T09:59:00.000Z",
+            attempts: 0,
+          },
+        ]),
+      );
+      const calls = stubOpenListFetch();
+
+      expect(await flushDueSmartStrmWebhooks(Date.parse("2026-11-04T10:00:00.000Z"))).toBe(2);
+      expect(calls.filter((call) => call.url.endsWith("/api/auth/login"))).toHaveLength(1);
+    });
+
+    it("logs in again once when the cached token is rejected", async () => {
+      enableOpenList();
+      queuePending("2026-11-04T09:59:00.000Z");
+      let listAttempts = 0;
+      const calls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          calls.push(url);
+          if (url.endsWith("/api/auth/login")) {
+            return new Response(JSON.stringify({ code: 200, data: { token: `t-${calls.length}` } }), {
+              status: 200,
+            });
+          }
+          if (url.endsWith("/api/fs/list")) {
+            listAttempts += 1;
+            if (listAttempts === 1) {
+              return new Response(JSON.stringify({ code: 401, message: "token expired" }), { status: 401 });
+            }
+            return new Response(JSON.stringify({ code: 200, data: { content: [] } }), { status: 200 });
+          }
+          return new Response('{"code":0}', { status: 200 });
+        }),
+      );
+
+      expect(await flushDueSmartStrmWebhooks(Date.parse("2026-11-04T10:00:00.000Z"))).toBe(1);
+      expect(calls.filter((url) => url.endsWith("/api/auth/login"))).toHaveLength(2);
+    });
+  });
+});
+
+describe("openListRefreshPaths", () => {
+  it("walks from the mount prefix down to the title folder", () => {
+    expect(openListRefreshPaths("/quark/影视/电影/示例 (2026)", "/quark")).toEqual([
+      "/quark",
+      "/quark/影视",
+      "/quark/影视/电影",
+      "/quark/影视/电影/示例 (2026)",
+    ]);
+  });
+
+  it("handles nested mount prefixes, blank mounts and mismatched prefixes", () => {
+    expect(openListRefreshPaths("/openlist/quark/影视/电影/示例", "/openlist/quark")).toEqual([
+      "/openlist/quark",
+      "/openlist/quark/影视",
+      "/openlist/quark/影视/电影",
+      "/openlist/quark/影视/电影/示例",
+    ]);
+    expect(openListRefreshPaths("/影视/电影/示例", "")).toEqual([
+      "/影视",
+      "/影视/电影",
+      "/影视/电影/示例",
+    ]);
+    expect(openListRefreshPaths("/quark/影视/电影/示例", "/other")).toEqual([
+      "/quark",
+      "/quark/影视",
+      "/quark/影视/电影",
+      "/quark/影视/电影/示例",
+    ]);
   });
 });
 

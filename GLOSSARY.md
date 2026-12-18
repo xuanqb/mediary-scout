@@ -104,6 +104,10 @@ _Avoid_: 同步、入库、扫描
 巡影触发 SmartStrm 时指定的、SmartStrm 里已存在的任务名字，按「网盘 × 分类」配置，缺省为 `挂载前缀_分类目录名`（如 `quark_电影`）；留空即用缺省，不从 SmartStrm 自动读取。
 _Avoid_: 任务、任务标识
 
+**OpenList 目录缓存刷新**：
+在发出 `a_task` 之前，按「挂载前缀 → 媒体根目录 → 分类目录 → 标题目录」逐级调用 OpenList 的 `/api/fs/list`（`refresh: true`），绕过其目录列表缓存。原因是巡影直连网盘 API 落盘、不经过 OpenList，而 OpenList 存储的缓存过期时间可能设得很长，SmartStrm 的 `a_task` 也不会像 QAS 联动那样强制刷新——不刷新就会扫不到新文件。全局在「SmartStrm 自动入库」配置 OpenList 地址与账号，留空则不刷新。
+_Avoid_: 同步、重扫
+
 **Emby Rescan（补扫）**：
 `.strm` 生成之后，为让 Emby 发现新文件而补做的一次库扫描。它不改变任何 `Obtained` 判断，只是让 Emby 追上已经落盘的事实。
 _Avoid_: 重新获取、刷新元数据

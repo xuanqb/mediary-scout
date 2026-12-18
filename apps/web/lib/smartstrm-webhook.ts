@@ -47,6 +47,14 @@ export interface SmartStrmConfig {
   /** Re-scan the Emby library this many seconds after a successful send, so the
    *  freshly generated .strm files are actually discovered. 0 = never. */
   embyRefreshSeconds: number;
+  /** OpenList base URL (e.g. `http://openlist:5244`). Blank → no directory
+   *  refresh. When set, each a_task is preceded by a forced refresh of the
+   *  title folder's OpenList directory chain, because 巡影 writes straight to
+   *  the drive's API and OpenList's listing cache (which can be configured to
+   *  expire in months) would otherwise hide the new files from SmartStrm. */
+  openlistUrl: string;
+  openlistUsername: string;
+  openlistPassword: string;
 }
 
 export const DEFAULT_SMARTSTRM_CONFIG: SmartStrmConfig = {
@@ -60,6 +68,9 @@ export const DEFAULT_SMARTSTRM_CONFIG: SmartStrmConfig = {
   dirTimeCheck: false,
   delaySeconds: 0,
   embyRefreshSeconds: 30,
+  openlistUrl: "",
+  openlistUsername: "",
+  openlistPassword: "",
 };
 
 const MAX_QUIET_SECONDS = 3600;
@@ -111,6 +122,11 @@ export function parseSmartStrmConfig(raw: string | null | undefined): SmartStrmC
       0,
       MAX_EMBY_REFRESH_SECONDS,
     ),
+    openlistUrl: typeof parsed.openlistUrl === "string" ? parsed.openlistUrl.trim() : base.openlistUrl,
+    openlistUsername:
+      typeof parsed.openlistUsername === "string" ? parsed.openlistUsername.trim() : base.openlistUsername,
+    openlistPassword:
+      typeof parsed.openlistPassword === "string" ? parsed.openlistPassword : base.openlistPassword,
   };
 }
 
@@ -216,6 +232,7 @@ export async function saveSmartStrmConfig(
   accountId: string,
   config: SmartStrmConfig,
 ): Promise<void> {
+  clearOpenListTokenCache();
   await getWorkflowRepository().setAccountSetting(
     accountId,
     SMARTSTRM_CONFIG_SETTING_KEY,
@@ -320,6 +337,173 @@ interface PendingTask {
   firstAt: string;
   dueAt: string;
   attempts: number;
+}
+
+/* ------------------------------------------------------------------------- *
+ * OpenList directory-cache refresh
+ *
+ * 巡影 lands files through the drive's own API, never through OpenList. OpenList
+ * caches each directory listing for the storage's configured TTL (users often
+ * set it to months), and SmartStrm's a_task does not force a refresh the way
+ * its QAS/CloudSaver path-mapping events do. So before firing a_task we walk
+ * the title folder's path from the drive's mount point down to the title
+ * folder and force-refresh each level: refreshing the parent makes a newly
+ * created title folder visible, and refreshing the title folder makes its new
+ * files visible (OpenList resolves a path through its parent's cached listing,
+ * so a lower level cannot be refreshed before its ancestors).
+ * ------------------------------------------------------------------------- */
+
+/** OpenList token cache (per process). Invalidated on config save or 401/403. */
+let openlistTokenCache: { key: string; token: string } | null = null;
+
+export function clearOpenListTokenCache(): void {
+  openlistTokenCache = null;
+}
+
+function openlistBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+function openlistCacheKey(config: Pick<SmartStrmConfig, "openlistUrl" | "openlistUsername" | "openlistPassword">): string {
+  return `${openlistBaseUrl(config.openlistUrl)}\n${config.openlistUsername}\n${config.openlistPassword}`;
+}
+
+interface OpenListReply {
+  ok: boolean;
+  authFailed: boolean;
+  detail: string;
+  data?: unknown;
+}
+
+async function postOpenList(
+  config: Pick<SmartStrmConfig, "openlistUrl">,
+  endpoint: string,
+  body: unknown,
+  token?: string,
+): Promise<OpenListReply> {
+  try {
+    const response = await fetch(`${openlistBaseUrl(config.openlistUrl)}${endpoint}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: token } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const text = await response.text().catch(() => "");
+    let parsed: { code?: unknown; message?: unknown; data?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(text) as { code?: unknown; message?: unknown; data?: unknown };
+    } catch {
+      parsed = null;
+    }
+    const code = parsed?.code;
+    const authFailed =
+      response.status === 401 ||
+      response.status === 403 ||
+      code === 401 ||
+      code === 403;
+    const ok = response.ok && parsed !== null && code === 200;
+    const detail =
+      typeof parsed?.message === "string" && parsed.message
+        ? parsed.message
+        : `HTTP ${response.status}${text ? ` · ${text.slice(0, 200)}` : ""}`;
+    return { ok, authFailed, detail, data: parsed?.data };
+  } catch (error) {
+    return {
+      ok: false,
+      authFailed: false,
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+async function loginOpenList(config: SmartStrmConfig): Promise<string> {
+  const reply = await postOpenList(config, "/api/auth/login", {
+    username: config.openlistUsername,
+    password: config.openlistPassword,
+  });
+  const token =
+    reply.data && typeof reply.data === "object"
+      ? (reply.data as { token?: unknown }).token
+      : undefined;
+  if (!reply.ok || typeof token !== "string" || !token) {
+    throw new Error(`OpenList 登录失败：${reply.detail}`);
+  }
+  openlistTokenCache = { key: openlistCacheKey(config), token };
+  return token;
+}
+
+async function getOpenListToken(config: SmartStrmConfig): Promise<string> {
+  if (openlistTokenCache && openlistTokenCache.key === openlistCacheKey(config)) {
+    return openlistTokenCache.token;
+  }
+  return loginOpenList(config);
+}
+
+function normalizeOpenListPath(value: string): string {
+  const segments = value
+    .trim()
+    .split("/")
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+  return segments.length === 0 ? "/" : `/${segments.join("/")}`;
+}
+
+/** Directories to force-refresh, top-down: from the drive's mount point (as
+ *  configured in `mountPrefix`) through the root/shelf folders down to the
+ *  title folder itself. `mountPrefix` blank → start at the storage path's
+ *  first segment (drive mounted at the OpenList root). */
+export function openListRefreshPaths(storagePath: string, mountPrefix?: string | null): string[] {
+  const target = normalizeOpenListPath(storagePath);
+  const segments = target.split("/").filter(Boolean);
+  if (segments.length === 0) return [];
+  const mount = normalizeOpenListPath(mountPrefix ?? "");
+  const mountSegments = mount === "/" ? [] : mount.split("/").filter(Boolean);
+  const mountIsPrefix =
+    mountSegments.length > 0 &&
+    mountSegments.length <= segments.length &&
+    mountSegments.every((segment, index) => segment === segments[index]);
+  const startIndex = mountIsPrefix ? mountSegments.length - 1 : 0;
+  const paths: string[] = [];
+  for (let index = startIndex; index < segments.length; index += 1) {
+    paths.push(`/${segments.slice(0, index + 1).join("/")}`);
+  }
+  return paths;
+}
+
+/** Force-refresh one OpenList directory. `refresh: true` makes OpenList skip
+ *  its listing cache and re-list the directory from the drive, then write the
+ *  fresh result back into the cache. OpenList requires write permission on the
+ *  path for a refresh, so the configured account must not be read-only. */
+async function refreshOpenListPath(config: SmartStrmConfig, path: string): Promise<void> {
+  let token = await getOpenListToken(config);
+  const body = { path, password: "", page: 1, per_page: 1, refresh: true };
+  let reply = await postOpenList(config, "/api/fs/list", body, token);
+  if (reply.authFailed) {
+    // Token expired or was invalidated — log in once more and retry.
+    clearOpenListTokenCache();
+    token = await getOpenListToken(config);
+    reply = await postOpenList(config, "/api/fs/list", body, token);
+  }
+  if (!reply.ok) {
+    throw new Error(`刷新 ${path} 失败：${reply.detail}`);
+  }
+}
+
+/** Refresh the whole directory chain of a landed title folder, top-down. */
+export async function refreshOpenListForStoragePath(
+  config: Pick<SmartStrmConfig, "openlistUrl" | "openlistUsername" | "openlistPassword">,
+  storagePath: string,
+  mountPrefix?: string | null,
+): Promise<string[]> {
+  const full = { ...DEFAULT_SMARTSTRM_CONFIG, ...config };
+  const paths = openListRefreshPaths(storagePath, mountPrefix);
+  for (const path of paths) {
+    await refreshOpenListPath(full, path);
+  }
+  return paths;
 }
 
 export interface SmartStrmDelivery {
@@ -479,12 +663,49 @@ export async function flushDueSmartStrmWebhooks(now = Date.now()): Promise<numbe
       const remaining = pending.filter((task) => !due.includes(task));
       const log = await readJsonArray<SmartStrmDelivery>(account.id, SMARTSTRM_DELIVERIES_SETTING_KEY);
       let deliveredNow = 0;
+      const mountPrefixByStorage = new Map<string, string | undefined>();
+      if (config.openlistUrl) {
+        try {
+          for (const drive of await repository.listConnectedStorages(account.id)) {
+            mountPrefixByStorage.set(drive.id, libraryDirNamesFromPayload(drive.payload).mountPrefix);
+          }
+        } catch (error) {
+          console.warn(
+            `[smartstrm] could not load drives for OpenList refresh (${account.id}): ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
       for (const task of due) {
-        const result = await postSmartStrm(
-          config.url,
-          config.authorization,
-          buildSmartStrmPayload(config, task.taskName, task.storagePath),
-        );
+        let result: SendResult;
+        if (config.openlistUrl) {
+          try {
+            await refreshOpenListForStoragePath(
+              config,
+              task.storagePath,
+              mountPrefixByStorage.get(task.storageId),
+            );
+            result = await postSmartStrm(
+              config.url,
+              config.authorization,
+              buildSmartStrmPayload(config, task.taskName, task.storagePath),
+            );
+          } catch (error) {
+            // Do not fire a_task against a stale listing: treat the refresh
+            // failure like a delivery failure so it retries / shows up in the log.
+            result = {
+              ok: false,
+              status: 0,
+              body: "",
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }
+        } else {
+          result = await postSmartStrm(
+            config.url,
+            config.authorization,
+            buildSmartStrmPayload(config, task.taskName, task.storagePath),
+          );
+        }
         if (result.ok) {
           sent += 1;
           deliveredNow += 1;

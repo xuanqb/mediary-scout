@@ -115,6 +115,9 @@ export async function saveSmartStrmConfigAction(input: {
     dirTimeCheck: boolean;
     delaySeconds: number;
     embyRefreshSeconds: number;
+    openlistUrl: string;
+    openlistUsername: string;
+    openlistPassword: string;
   };
 }): Promise<PushSettingsActionResult> {
   assertNotDemo();
@@ -140,6 +143,7 @@ export async function saveSmartStrmConfigAction(input: {
         ...input.config,
         // Blank in the form = "keep the saved one" (never echoed back).
         authorization: input.config.authorization.trim() || existing.authorization,
+        openlistPassword: input.config.openlistPassword.trim() || existing.openlistPassword,
       }),
     );
     if (next.url && !/^https?:\/\//i.test(next.url)) {
@@ -147,6 +151,12 @@ export async function saveSmartStrmConfigAction(input: {
     }
     if (next.enabled && !next.url) {
       return { success: false, message: "启用自动入库前请先填写 SmartStrm Webhook 地址。" };
+    }
+    if (next.openlistUrl && !/^https?:\/\//i.test(next.openlistUrl)) {
+      return { success: false, message: "OpenList 地址需以 http:// 或 https:// 开头。" };
+    }
+    if (next.openlistUrl && (!next.openlistUsername || !next.openlistPassword)) {
+      return { success: false, message: "配置 OpenList 目录刷新需同时填写地址、用户名和密码。" };
     }
     await saveSmartStrmConfig(accountId, next);
     if (!next.enabled) {
@@ -171,10 +181,12 @@ export async function testSmartStrmWebhookAction(input: {
     if (!(await resolveCurrentIsOwner())) {
       return { success: false, message: "只有站主可以测试自动入库 Webhook。" };
     }
-    const { testSmartStrmWebhook, readSmartStrmConfig } = await import("../lib/smartstrm-webhook");
-    const { getCurrentAccountId, resolveDriveSmartStrmTarget } = await import(
+    const { testSmartStrmWebhook, readSmartStrmConfig, refreshOpenListForStoragePath } =
+      await import("../lib/smartstrm-webhook");
+    const { getCurrentAccountId, getWorkflowRepository, resolveDriveSmartStrmTarget } = await import(
       "../lib/workflow-runtime"
     );
+    const { libraryDirNamesFromPayload } = await import("../lib/smartstrm-task-name");
     const accountId = await getCurrentAccountId();
     const existing = await readSmartStrmConfig(accountId);
     if (!existing.url) {
@@ -193,6 +205,19 @@ export async function testSmartStrmWebhookAction(input: {
         success: false,
         message: "该网盘未开启「触发 SmartStrm 自动入库」，请先勾选并保存。",
       };
+    }
+    if (existing.openlistUrl) {
+      try {
+        const drives = await getWorkflowRepository().listConnectedStorages(accountId);
+        const drive = drives.find((item) => item.id === input.storageId);
+        const mountPrefix = drive ? libraryDirNamesFromPayload(drive.payload).mountPrefix : undefined;
+        await refreshOpenListForStoragePath(existing, target.storagePath, mountPrefix);
+      } catch (error) {
+        return {
+          success: false,
+          message: `OpenList 刷新目录缓存失败：${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
     }
     const result = await testSmartStrmWebhook({
       url: existing.url,

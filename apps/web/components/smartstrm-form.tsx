@@ -12,16 +12,21 @@ import { runAction } from "../lib/run-action";
 export function SmartStrmForm({
   initial,
   authorizationSet,
+  openlistPasswordSet,
   deliveries,
 }: {
   initial: SmartStrmConfig;
   authorizationSet: boolean;
+  openlistPasswordSet: boolean;
   deliveries: SmartStrmDelivery[];
 }) {
   const router = useRouter();
   const [enabled, setEnabled] = useState(initial.enabled);
   const [url, setUrl] = useState(initial.url);
   const [authorization, setAuthorization] = useState("");
+  const [openlistUrl, setOpenlistUrl] = useState(initial.openlistUrl);
+  const [openlistUsername, setOpenlistUsername] = useState(initial.openlistUsername);
+  const [openlistPassword, setOpenlistPassword] = useState("");
   const [quietSeconds, setQuietSeconds] = useState(String(initial.quietSeconds));
   const [maxWaitSeconds, setMaxWaitSeconds] = useState(String(initial.maxWaitSeconds));
   const [retries, setRetries] = useState(String(initial.retries));
@@ -51,6 +56,9 @@ export function SmartStrmForm({
               dirTimeCheck,
               delaySeconds: initial.delaySeconds,
               embyRefreshSeconds: initial.embyRefreshSeconds,
+              openlistUrl,
+              openlistUsername,
+              openlistPassword,
             },
           }),
         (message) => flash(`❌ ${message}`),
@@ -58,6 +66,7 @@ export function SmartStrmForm({
       if (!r.ok) return;
       if (r.value.success) {
         setAuthorization("");
+        setOpenlistPassword("");
         flash("✅ 已保存");
         router.refresh();
       } else {
@@ -99,6 +108,41 @@ export function SmartStrmForm({
           onChange={(event) => setAuthorization(event.target.value)}
           placeholder={authorizationSet ? "已设置（留空保持不变）" : "形如 Bearer xxx；网关不校验就留空"}
           aria-label="SmartStrm authorization 头"
+          autoComplete="off"
+        />
+      </div>
+      <div className="push-field">
+        <label className="push-label">OpenList 地址（可选 · 触发前刷新目录缓存）</label>
+        <input
+          type="text"
+          className="setting-control"
+          value={openlistUrl}
+          onChange={(event) => setOpenlistUrl(event.target.value)}
+          placeholder="形如 http://host:5244；留空则不刷新"
+          aria-label="OpenList 地址"
+        />
+      </div>
+      <div className="push-field">
+        <label className="push-label">OpenList 用户名</label>
+        <input
+          type="text"
+          className="setting-control"
+          value={openlistUsername}
+          onChange={(event) => setOpenlistUsername(event.target.value)}
+          placeholder="需要目标路径的读写权限（刷新目录要求写权限）"
+          aria-label="OpenList 用户名"
+          autoComplete="off"
+        />
+      </div>
+      <div className="push-field">
+        <label className="push-label">OpenList 密码</label>
+        <input
+          type="password"
+          className="setting-control"
+          value={openlistPassword}
+          onChange={(event) => setOpenlistPassword(event.target.value)}
+          placeholder={openlistPasswordSet ? "已设置（留空保持不变）" : "OpenList 登录密码"}
+          aria-label="OpenList 密码"
           autoComplete="off"
         />
       </div>
@@ -167,6 +211,9 @@ export function SmartStrmForm({
         「挂载前缀_分类目录名」）。只对勾选了「触发 SmartStrm 自动入库」的网盘生效；挂载前缀留空表示该盘在
         SmartStrm 里挂在根目录。投递成功后会自动再扫一次 Emby 库（默认延迟{" "}
         {initial.embyRefreshSeconds} 秒），否则 .strm 生成了 Emby 也不知道。
+        SmartStrm 任务走 OpenList 驱动时请填上面的 OpenList 地址与账号：巡影直连网盘落盘，
+        OpenList 的目录缓存（过期时间可能设得很长）看不到新文件，每次触发前会沿
+        「挂载前缀 → 影视 → 分类 → 标题目录」逐级强制刷新缓存，刷新失败会按投递失败重试。
       </p>
       <div className="push-field">
         <label className="push-label">最近投递</label>

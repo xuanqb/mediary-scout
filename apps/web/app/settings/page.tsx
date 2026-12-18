@@ -982,8 +982,9 @@ async function SmartStrmSection() {
       </div>
 
       <SmartStrmForm
-        initial={{ ...config, authorization: "" }}
+        initial={{ ...config, authorization: "", openlistPassword: "" }}
         authorizationSet={config.authorization.length > 0}
+        openlistPasswordSet={config.openlistPassword.length > 0}
         deliveries={deliveries}
       />
     </section>
