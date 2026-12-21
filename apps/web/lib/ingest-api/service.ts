@@ -857,6 +857,140 @@ export async function getIngestTask(taskId: string): Promise<IngestTask | null> 
   }
 }
 
+export interface CancelIngestWashResult {
+  task: IngestTask;
+  cancelled: boolean;
+  alreadyCancelled: boolean;
+  untracked: boolean;
+}
+
+export type CancelIngestWashMode = "auto" | "manual";
+
+export function parseIngestCancelMode(raw: unknown): CancelIngestWashMode {
+  if (raw === undefined || raw === null) return "manual";
+  const body = asRecord(raw);
+  if (!body) {
+    throw new IngestRequestError(400, "INVALID_ARGUMENT", "请求体必须是 JSON 对象");
+  }
+  const mode = body.mode;
+  if (mode === undefined || mode === null || mode === "") return "manual";
+  if (mode === "auto" || mode === "manual") return mode;
+  throw new IngestRequestError(400, "INVALID_ARGUMENT", "mode 必须是 auto 或 manual");
+}
+
+/**
+ * POST /api/v1/ingest/tasks/{task_id}/cancel: cancel a wait_complete season wash.
+ * `mode: "auto"` only cancels untouched waiting washes with no obtained files.
+ */
+export async function cancelIngestWashTask(
+  taskId: string,
+  options: { mode?: CancelIngestWashMode; repository?: WorkflowRepository } = {},
+): Promise<CancelIngestWashResult> {
+  const mode = options.mode ?? "manual";
+  const repository = options.repository ?? getWorkflowRepository();
+  const task = await repository.getIngestTask(taskId);
+  if (!task) {
+    throw new IngestRequestError(404, "TASK_NOT_FOUND", "任务不存在", false);
+  }
+  if (isTerminalIngestStatus(task.status)) {
+    if (task.status === "failed" && task.error?.code === SEASON_WASH_CANCELLED_ERROR_CODE) {
+      return { task, cancelled: false, alreadyCancelled: true, untracked: false };
+    }
+    throw new IngestRequestError(409, "TASK_ALREADY_TERMINAL", "任务已进入终态，无法取消洗版", false);
+  }
+  if (task.mediaType !== "series" || task.acquisition !== "wait_complete") {
+    throw new IngestRequestError(409, "WASH_NOT_FOUND", "仅等完结洗版剧集支持取消洗版", false);
+  }
+
+  const states = await repository.listTrackedSeasonStates(task.accountId);
+  const matches = states.filter(
+    (candidate) =>
+      candidate.title.tmdbId === task.tmdbId &&
+      candidate.title.type !== "movie" &&
+      candidate.season.seasonNumber === task.seasonNumber,
+  );
+  const state =
+    matches.find((candidate) => candidate.connectedStorageId === task.connectedStorageId) ??
+    matches[0];
+  if (!state) {
+    throw new IngestRequestError(409, "WASH_NOT_FOUND", "未找到该季的洗版记录", false);
+  }
+
+  const drive = userMessageDrive(state.connectedStorageId);
+  const wash = await repository.getSeasonWash({
+    accountId: task.accountId,
+    drive,
+    trackedSeasonId: state.season.id,
+  });
+  if (!wash) {
+    throw new IngestRequestError(409, "WASH_NOT_FOUND", "该季没有进行中的洗版", false);
+  }
+
+  const hasObtained = state.episodes.some((episode) => episode.obtained);
+  if (mode === "auto") {
+    if (wash.stage !== "waiting") {
+      throw new IngestRequestError(
+        409,
+        "WASH_NOT_CANCELLABLE_AUTO",
+        "该季已进入整季获取阶段，跳过自动取消",
+        false,
+      );
+    }
+    if (wash.washedEpisodes.length > 0 || hasObtained) {
+      throw new IngestRequestError(
+        409,
+        "WASH_NOT_CANCELLABLE_AUTO",
+        "该季已有落盘文件，跳过自动取消",
+        false,
+      );
+    }
+  }
+
+  const now = nowIso();
+  const message = mode === "auto" ? "已自动取消洗版" : SEASON_WASH_CANCELLED_MESSAGE;
+  await repository.deleteSeasonWash({
+    accountId: task.accountId,
+    drive,
+    trackedSeasonId: state.season.id,
+  });
+  await repository.failFollowingIngestTasksForSeasonWash({
+    accountId: task.accountId,
+    connectedStorageId: state.connectedStorageId,
+    tmdbId: task.tmdbId,
+    seasonNumber: state.season.seasonNumber,
+    trackedSeasonId: state.season.id,
+    errorCode: SEASON_WASH_CANCELLED_ERROR_CODE,
+    message,
+    now,
+  });
+
+  let untracked = false;
+  if (wash.createdTracking && !hasObtained) {
+    try {
+      const result = await repository.untrackTitle(
+        task.tmdbId,
+        { accountId: task.accountId, connectedStorageId: state.connectedStorageId },
+        "tv",
+        state.season.seasonNumber,
+      );
+      untracked = result.status === "untracked";
+    } catch (error) {
+      console.warn(`[ingest] untrack after cancel failed for ${taskId}: ${String(error)}`);
+    }
+  }
+
+  const updated = (await repository.getIngestTask(taskId)) ??
+    terminalTask(task, "failed", {
+      message,
+      error: {
+        code: SEASON_WASH_CANCELLED_ERROR_CODE,
+        message,
+        retryable: false,
+      },
+    });
+  return { task: updated, cancelled: true, alreadyCancelled: false, untracked };
+}
+
 /** Wire-shaped response `data` (contract §8.1/§8.2). */
 export function toIngestTaskData(task: IngestTask) {
   return {

@@ -11,7 +11,7 @@ import {
   type TrackedSeason,
   type WorkflowStatus,
 } from "@media-track/workflow";
-import { resolveTaskStatus } from "./service";
+import { IngestRequestError, cancelIngestWashTask, resolveTaskStatus } from "./service";
 
 const movieTitle: MediaTitle = {
   id: "tmdb_movie_278",
@@ -326,5 +326,170 @@ describe("resolveTaskStatus", () => {
       message: "已手动取消洗版",
       retryable: false,
     });
+  });
+});
+
+describe("cancelIngestWashTask", () => {
+  async function seedWaitingWash(options: {
+    tmdbId: number;
+    stage?: "waiting" | "pending";
+    createdTracking?: boolean;
+    obtained?: boolean;
+    washedEpisodes?: string[];
+  }) {
+    const title = tvTitle(options.tmdbId);
+    const repository = new InMemoryWorkflowRepository();
+    const queued = await queueTrackingInitialization({
+      title,
+      season: seasonOf(title, 8, options.stage === "pending" ? 8 : 3),
+      keyword: title.title,
+      repository,
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+    });
+    if (options.obtained) {
+      const snapshot = (await repository.getWorkflowRunSnapshot(queued.workflowRunId!))!;
+      await finishRun(repository, snapshot, "succeeded", { obtained: true });
+    }
+    const wash = await repository.createSeasonWash({
+      accountId: DEFAULT_ACCOUNT_ID,
+      drive: userMessageDrive("cs_test"),
+      titleKey: title.id,
+      trackedSeasonId: `${title.id}_s2`,
+      seasonNumber: 2,
+      totalEpisodes: 8,
+      latestAiredEpisode: options.stage === "pending" ? 8 : 3,
+      stage: options.stage ?? "waiting",
+      createdTracking: options.createdTracking ?? true,
+      now: "2026-12-17T08:00:00.000Z",
+    });
+    if (options.washedEpisodes?.length) {
+      await repository.updateSeasonWash({
+        accountId: DEFAULT_ACCOUNT_ID,
+        drive: userMessageDrive("cs_test"),
+        trackedSeasonId: wash.trackedSeasonId,
+        patch: { washedEpisodes: options.washedEpisodes },
+      });
+    }
+    const task = taskOf({
+      id: `ingest_${options.tmdbId}`,
+      requestId: `req_${options.tmdbId}`,
+      tmdbId: options.tmdbId,
+      mediaType: "series",
+      acquisition: "wait_complete",
+      seasonNumber: 2,
+      workflowRunId: queued.workflowRunId,
+      trackedSeasonId: `${title.id}_s2`,
+      connectedStorageId: "cs_test",
+    });
+    await repository.createIngestTask(task);
+    return { repository, task, wash, title };
+  }
+
+  it("cancels a waiting wash with no files in auto mode and untracks createdTracking seasons", async () => {
+    const { repository, task, wash } = await seedWaitingWash({ tmdbId: 2001 });
+
+    const result = await cancelIngestWashTask(task.id, { mode: "auto", repository });
+
+    expect(result.cancelled).toBe(true);
+    expect(result.alreadyCancelled).toBe(false);
+    expect(result.untracked).toBe(true);
+    expect(result.task.status).toBe("failed");
+    expect(result.task.error).toEqual({
+      code: "SEASON_WASH_CANCELLED",
+      message: "已自动取消洗版",
+      retryable: false,
+    });
+    expect(
+      await repository.getSeasonWash({
+        accountId: DEFAULT_ACCOUNT_ID,
+        drive: wash.drive,
+        trackedSeasonId: wash.trackedSeasonId,
+      }),
+    ).toBeNull();
+    expect(await repository.listTrackedSeasonStates(DEFAULT_ACCOUNT_ID)).toHaveLength(0);
+
+    // 幂等重复取消
+    const second = await cancelIngestWashTask(task.id, { mode: "auto", repository });
+    expect(second.cancelled).toBe(false);
+    expect(second.alreadyCancelled).toBe(true);
+  });
+
+  it("rejects auto cancel with 409 when wash is pending or has obtained files", async () => {
+    const pendingCase = await seedWaitingWash({ tmdbId: 2002, stage: "pending" });
+    await expect(
+      cancelIngestWashTask(pendingCase.task.id, { mode: "auto", repository: pendingCase.repository }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "WASH_NOT_CANCELLABLE_AUTO",
+      retryable: false,
+    });
+
+    const obtainedCase = await seedWaitingWash({ tmdbId: 2003, obtained: true });
+    await expect(
+      cancelIngestWashTask(obtainedCase.task.id, { mode: "auto", repository: obtainedCase.repository }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "WASH_NOT_CANCELLABLE_AUTO",
+      retryable: false,
+    });
+  });
+
+  it("allows manual cancel even when pending or files obtained, preserving tracking and files", async () => {
+    const { repository, task, wash } = await seedWaitingWash({
+      tmdbId: 2004,
+      stage: "pending",
+      obtained: true,
+      createdTracking: true,
+    });
+
+    const result = await cancelIngestWashTask(task.id, { mode: "manual", repository });
+
+    expect(result.cancelled).toBe(true);
+    expect(result.untracked).toBe(false);
+    expect(result.task.status).toBe("failed");
+    expect(result.task.error).toEqual({
+      code: "SEASON_WASH_CANCELLED",
+      message: "已手动取消洗版",
+      retryable: false,
+    });
+    expect(
+      await repository.getSeasonWash({
+        accountId: DEFAULT_ACCOUNT_ID,
+        drive: wash.drive,
+        trackedSeasonId: wash.trackedSeasonId,
+      }),
+    ).toBeNull();
+    expect(await repository.listTrackedSeasonStates(DEFAULT_ACCOUNT_ID)).toHaveLength(1);
+  });
+
+  it("returns 404 for unknown task and 409 for already completed or non-wash tasks", async () => {
+    const repository = new InMemoryWorkflowRepository();
+    await expect(
+      cancelIngestWashTask("missing", { repository }),
+    ).rejects.toBeInstanceOf(IngestRequestError);
+
+    const completed = taskOf({
+      id: "ingest_done",
+      requestId: "req_done",
+      status: "completed",
+      finishedAt: "2026-12-20T00:00:00.000Z",
+    });
+    await repository.createIngestTask(completed);
+    await expect(
+      cancelIngestWashTask(completed.id, { repository }),
+    ).rejects.toMatchObject({ status: 409, code: "TASK_ALREADY_TERMINAL" });
+
+    const ongoing = taskOf({
+      id: "ingest_ongoing",
+      requestId: "req_ongoing",
+      mediaType: "series",
+      acquisition: "track_ongoing",
+      seasonNumber: 1,
+    });
+    await repository.createIngestTask(ongoing);
+    await expect(
+      cancelIngestWashTask(ongoing.id, { repository }),
+    ).rejects.toMatchObject({ status: 409, code: "WASH_NOT_FOUND" });
   });
 });

@@ -4,6 +4,8 @@
 - 日期：2026-12-21
 - 对接双方：巡影（mediary-scout，资源服务方）/ USPAI（媒体自动化系统）
 
+> v1.4 增补：新增 `POST /api/v1/ingest/tasks/{task_id}/cancel` 取消洗版接口（支持 `mode: "auto" | "manual"`）。`auto` 仅允许取消 `stage = "waiting"` 且无已洗版集与无落盘文件的任务，否则返回 `409 WASH_NOT_CANCELLABLE_AUTO`；`manual` 强制复用取消洗版逻辑（保留已换好文件、不删库）。
+>
 > v1.3 增补：终态任务记录保留期从 30 天放宽至 365 天（按 `created_at` 计算，仅在新建任务时惰性清理），`following` 任务不会被清理；手动取消洗版时关联的 `wait_complete` 任务显式转为 `failed` + `SEASON_WASH_CANCELLED`（`retryable=false`，`message="已手动取消洗版"`）。
 >
 > v1.2 增补：已全季播完的季登记后立即入队整季获取（不再等下一轮巡检）；等待中的季全季播完后仍由巡检触发。接口与状态不变。
@@ -289,7 +291,10 @@ GET http://192.168.123.148:3000/api/v1/ingest/tasks/{task_id}
 | `EMBY_UNAVAILABLE` | Emby 不可达 | 是 |
 | `MEDIA_NOT_FOUND` | 媒体不存在 | 否 |
 | `SEASON_NOT_FOUND` | 季不存在 | 否 |
-| `SEASON_WASH_CANCELLED` | 用户在巡影界面手动取消洗版 | 否 |
+| `SEASON_WASH_CANCELLED` | 巡影界面或取消接口取消洗版（`auto` / `manual`） | 否 |
+| `WASH_NOT_CANCELLABLE_AUTO` | `mode=auto` 时该季已进入整季获取或已有落盘文件 | 否 |
+| `WASH_NOT_FOUND` | 任务不是 `wait_complete` 或当前无进行中洗版 | 否 |
+| `TASK_ALREADY_TERMINAL` | 任务已处于非取消终态，无法取消 | 否 |
 | `TEMPORARY_FAILURE` | 搜索源 / TMDB / 网络临时故障 | 是 |
 | `INTERNAL_ERROR` | 服务内部错误 | 是 |
 
