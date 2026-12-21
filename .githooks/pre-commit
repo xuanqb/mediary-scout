@@ -1,0 +1,35 @@
+#!/bin/sh
+# 提交前最小 guardrail：改动 packages/、apps/web/ 或 workers/ 时执行完整类型检查（覆盖三个 tsc 项目）。
+# 启用方式：git config core.hooksPath .githooks
+set -e
+
+cd "$(git rev-parse --show-toplevel)"
+
+staged=$(git diff --cached --name-only --diff-filter=ACM)
+if [ -z "$staged" ]; then
+    exit 0
+fi
+
+need_build_workflow=0
+need_typecheck=0
+for path in $staged; do
+    case "$path" in
+        packages/workflow/*)
+            need_build_workflow=1
+            need_typecheck=1
+            ;;
+        packages/*|apps/web/*|workers/*)
+            need_typecheck=1
+            ;;
+    esac
+done
+
+if [ "$need_build_workflow" = "1" ]; then
+    echo "[pre-commit] 构建 workflow dist"
+    npm run build:workflow
+fi
+
+if [ "$need_typecheck" = "1" ]; then
+    echo "[pre-commit] 执行全量类型检查（packages / web / workers）"
+    npm run typecheck
+fi
