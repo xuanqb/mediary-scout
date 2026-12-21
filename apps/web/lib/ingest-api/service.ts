@@ -953,16 +953,29 @@ export async function cancelIngestWashTask(
     drive,
     trackedSeasonId: state.season.id,
   });
-  await repository.failFollowingIngestTasksForSeasonWash({
-    accountId: task.accountId,
-    connectedStorageId: state.connectedStorageId,
-    tmdbId: task.tmdbId,
-    seasonNumber: state.season.seasonNumber,
-    trackedSeasonId: state.season.id,
-    errorCode: SEASON_WASH_CANCELLED_ERROR_CODE,
-    message,
-    now,
-  });
+  if (state.connectedStorageId !== null) {
+    await repository.failFollowingIngestTasksForSeasonWash({
+      accountId: task.accountId,
+      connectedStorageId: state.connectedStorageId,
+      tmdbId: task.tmdbId,
+      seasonNumber: state.season.seasonNumber,
+      trackedSeasonId: state.season.id,
+      errorCode: SEASON_WASH_CANCELLED_ERROR_CODE,
+      message,
+      now,
+    });
+  } else {
+    await repository.updateIngestTask(
+      terminalTask(task, "failed", {
+        message,
+        error: {
+          code: SEASON_WASH_CANCELLED_ERROR_CODE,
+          message,
+          retryable: false,
+        },
+      }),
+    );
+  }
 
   let untracked = false;
   if (wash.createdTracking && !hasObtained) {
