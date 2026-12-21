@@ -178,4 +178,59 @@ describe("createIngestTask — wait_complete queues a fully-aired season immedia
       (await repo.listActiveWorkflowRuns(SCOPE)).filter((run) => run.workflowRun.kind === "season_wash"),
     ).toEqual([]);
   });
+
+  it("retains tasks for 365 days and never prunes following tasks", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const daysAgo = (n: number) => new Date(now - n * day).toISOString();
+    const base = {
+      accountId: ACCOUNT,
+      tmdbId: TMDB_ID,
+      mediaType: "series" as const,
+      acquisition: "wait_complete" as const,
+      seasonNumber: 1,
+      year: 2026,
+      title: "银翼杀手2099",
+      message: "ok",
+      alreadyExists: false,
+      reason: null,
+      error: null,
+      workflowRunId: null,
+      trackedSeasonId: null,
+      connectedStorageId: STORAGE,
+      payloadSignature: "sig",
+    };
+    await repo.createIngestTask({
+      ...base,
+      id: "t_60d_done",
+      requestId: "r_60d_done",
+      status: "completed",
+      createdAt: daysAgo(60),
+      updatedAt: daysAgo(60),
+      finishedAt: daysAgo(60),
+    });
+    await repo.createIngestTask({
+      ...base,
+      id: "t_400d_done",
+      requestId: "r_400d_done",
+      status: "completed",
+      createdAt: daysAgo(400),
+      updatedAt: daysAgo(400),
+      finishedAt: daysAgo(400),
+    });
+    await repo.createIngestTask({
+      ...base,
+      id: "t_400d_following",
+      requestId: "r_400d_following",
+      status: "following",
+      createdAt: daysAgo(400),
+      updatedAt: daysAgo(400),
+      finishedAt: null,
+    });
+
+    await service.createIngestTask(seriesBody("usapi-test-prune"));
+    expect(await repo.getIngestTask("t_60d_done")).not.toBeNull();
+    expect(await repo.getIngestTask("t_400d_done")).toBeNull();
+    expect(await repo.getIngestTask("t_400d_following")).not.toBeNull();
+  });
 });

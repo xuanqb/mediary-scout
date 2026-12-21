@@ -1442,7 +1442,42 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
 
   async pruneIngestTasks(olderThan: string): Promise<number> {
     await this.ensureSchema();
-    const result = await this.pool.query("DELETE FROM ingest_tasks WHERE created_at < $1", [olderThan]);
+    const result = await this.pool.query(
+      "DELETE FROM ingest_tasks WHERE status <> 'following' AND created_at < $1",
+      [olderThan],
+    );
+    return result.rowCount ?? 0;
+  }
+
+  async failFollowingIngestTasksForSeasonWash(input: {
+    accountId: string;
+    connectedStorageId: string;
+    tmdbId: number;
+    seasonNumber: number;
+    trackedSeasonId: string;
+    errorCode: string;
+    message: string;
+    now: string;
+  }): Promise<number> {
+    await this.ensureSchema();
+    const result = await this.pool.query(
+      "UPDATE ingest_tasks SET status = 'failed', message = $6, already_exists = false, reason = NULL, " +
+        "error_code = $7, error_message = $6, error_retryable = false, updated_at = $8, finished_at = $8 " +
+        "WHERE status = 'following' AND account_id = $1 AND media_type = 'series' " +
+        "AND acquisition = 'wait_complete' " +
+        "AND (connected_storage_id = $2 OR connected_storage_id IS NULL) " +
+        "AND (tracked_season_id = $5 OR (tmdb_id = $3 AND season_number = $4))",
+      [
+        input.accountId,
+        input.connectedStorageId,
+        input.tmdbId,
+        input.seasonNumber,
+        input.trackedSeasonId,
+        input.message,
+        input.errorCode,
+        input.now,
+      ],
+    );
     return result.rowCount ?? 0;
   }
 

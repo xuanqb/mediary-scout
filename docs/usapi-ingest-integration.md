@@ -1,9 +1,11 @@
 # 巡影 × USPAI 媒体入库对接确认
 
-- 版本：v1.2
-- 日期：2026-12-17
+- 版本：v1.3
+- 日期：2026-12-21
 - 对接双方：巡影（mediary-scout，资源服务方）/ USPAI（媒体自动化系统）
 
+> v1.3 增补：终态任务记录保留期从 30 天放宽至 365 天（按 `created_at` 计算，仅在新建任务时惰性清理），`following` 任务不会被清理；手动取消洗版时关联的 `wait_complete` 任务显式转为 `failed` + `SEASON_WASH_CANCELLED`（`retryable=false`，`message="已手动取消洗版"`）。
+>
 > v1.2 增补：已全季播完的季登记后立即入队整季获取（不再等下一轮巡检）；等待中的季全季播完后仍由巡检触发。接口与状态不变。
 >
 > v1.1 增补：剧集默认获取策略按货架区分——电视剧（`tv` 货架）默认**等完结洗版**，综艺（含纪录片、新闻、真人秀、脱口秀）与动漫默认**正常追更**；`POST /api/v1/ingest/tasks` 新增可选 `options.acquisition`；创建/查询响应回显生效的 `acquisition`；同步更新剧集状态说明与验收用例。
@@ -85,6 +87,7 @@
 - 已存在洗版记录且处于待获取状态（如上次未跑或失败待重试）时，再次登记也会立即入队；该作品已有获取任务运行时保持幂等跳过。
 - 目标集为覆盖范围内、不在 Emby 中的集：已有文件中不在 Emby 的集会被换成新版本（旧文件不删不移，由用户自行清理）；已在 Emby 的集不重取、也不计为洗版目标。
 - 全部目标集获取/换新完成 → `completed`；服务错误 → `failed`，后续重试同 §8.2。
+- 用户在巡影界面手动取消洗版 → 关联的 `following`（`wait_complete`）任务转为 `failed`，`error.code = SEASON_WASH_CANCELLED`，`error.retryable = false`，`message = "已手动取消洗版"`（不再误判为 `completed`、长期停留在 `following` 或兜底成可重试的 `TEMPORARY_FAILURE`）。
 - **剧集仍不返回 `no_resource`**。
 
 #### 正常追更（`track_ongoing`）
@@ -286,6 +289,7 @@ GET http://192.168.123.148:3000/api/v1/ingest/tasks/{task_id}
 | `EMBY_UNAVAILABLE` | Emby 不可达 | 是 |
 | `MEDIA_NOT_FOUND` | 媒体不存在 | 否 |
 | `SEASON_NOT_FOUND` | 季不存在 | 否 |
+| `SEASON_WASH_CANCELLED` | 用户在巡影界面手动取消洗版 | 否 |
 | `TEMPORARY_FAILURE` | 搜索源 / TMDB / 网络临时故障 | 是 |
 | `INTERNAL_ERROR` | 服务内部错误 | 是 |
 
@@ -306,7 +310,7 @@ USAPI 重试约定：
 - `request_id` 实例唯一，幂等窗口不少于 7 天。
 - 同一 `request_id` 重复提交返回原任务；终态重复提交返回原终态。
 - 重复 `request_id` 但 payload 不同：返回原任务并忽略新 payload，日志告警。
-- 巡影任务记录保留 30 天；超过 30 天的旧 `request_id` 会创建新任务。
+- 巡影终态任务记录保留 365 天（按 `created_at` 计算，仅在新建任务 `POST /api/v1/ingest/tasks` 时惰性清理，每小时最多一次）；`following` 任务不会被清理；已被清理的旧 `request_id` 会创建新任务。
 
 ### 8.2 重试
 
@@ -332,9 +336,9 @@ USAPI 重试约定：
 - `following` → 不处理，继续每天查；
 - `completed` → 记为完成。
 
-建议对超过 30 天仍无文件的任务停止对账并记录日志，避免无限累积。
+建议对超过 30 天仍无文件的任务停止对账并记录日志（`wait_complete` 等完结洗版剧集如需长期追踪，可将对账上限放宽至 365 天），避免无限累积。
 
-超过 30 天停止对账只影响 USAPI 的查询：
+达到对账上限停止对账只影响 USAPI 的查询：
 
 - 电影：巡影已不追踪，不会再有新文件；
 - 剧集：巡影继续内部处理（正常追更继续投递新集；等完结洗版继续等待并在全季播完后触发整季获取），USAPI 的 115 watcher 仍可入库；
@@ -402,7 +406,7 @@ USAPI 重试约定：
 | 20 | 创建时直接返回终态 | `data` 携带 `already_exists` / `reason` / `error` / `finished_at` |
 | 21 | 连载中剧集当前集都在 Emby | 返回 `following`，不是 `completed` |
 | 22 | `year` 与 TMDB 不一致 | 仅告警，目录命名以 TMDB 为准 |
-| 23 | 30 天后停止对账 | 电影不再投递；剧集继续追踪，115 watcher 仍可入库 |
+| 23 | 达到对账上限后停止对账 | 电影不再投递；剧集继续追踪，115 watcher 仍可入库 |
 | 24 | 动漫剧集 | 保存到 `Anime/<名称 (年份) {tmdb-N}>/Season NN/` |
 | 25 | 综艺 | 保存到 `Variety/<名称 (年份) {tmdb-N}>/Season NN/` |
 | 26 | 电视剧连载季缺省创建 | `acquisition=wait_complete`；等待期间不搜索、不转存，message 显示等全季播完进度 |
@@ -412,3 +416,5 @@ USAPI 重试约定：
 | 30 | 显式 `acquisition=wait_complete` 的综艺/动漫 | 按等完结洗版 |
 | 31 | `options.acquisition` 非法值 | 400 `INVALID_ARGUMENT` |
 | 32 | 创建/查询响应 | `data.acquisition` 回显生效策略；电影为 `null` |
+| 33 | `following` 任务超过 30 天未终态 | 记录不被清理，仍可正常查询直到终态；终态记录按 `created_at` 保留 365 天 |
+| 34 | 用户在巡影界面手动取消洗版 | 关联 `wait_complete` 任务转为 `failed`，`error.code = SEASON_WASH_CANCELLED`，`retryable = false`，`message = "已手动取消洗版"` |

@@ -386,8 +386,19 @@ export interface WorkflowRepository extends DeadLinkStore, AgentMemoryStore, Use
   createIngestTask(task: IngestTask): Promise<{ task: IngestTask; created: boolean }>;
   /** Persist a task's mutable fields (status/message/error/run linkage/timestamps). */
   updateIngestTask(task: IngestTask): Promise<void>;
-  /** Drop tasks created before `olderThan` (contract: 30-day retention). */
+  /** Drop terminal tasks created before `olderThan` (following tasks are kept). */
   pruneIngestTasks(olderThan: string): Promise<number>;
+  /** Mark following wait_complete ingest tasks for a cancelled season wash as non-retryable failed. */
+  failFollowingIngestTasksForSeasonWash(input: {
+    accountId: string;
+    connectedStorageId: string;
+    tmdbId: number;
+    seasonNumber: number;
+    trackedSeasonId: string;
+    errorCode: string;
+    message: string;
+    now: string;
+  }): Promise<number>;
   /** Most-recent-first notification feed for the (account, storage) scope. */
   listNotifications(input?: {
     limit?: number;
@@ -553,12 +564,50 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
   async pruneIngestTasks(olderThan: string): Promise<number> {
     let removed = 0;
     for (const [id, task] of this.ingestTasks) {
-      if (task.createdAt < olderThan) {
+      if (task.status !== "following" && task.createdAt < olderThan) {
         this.ingestTasks.delete(id);
         removed += 1;
       }
     }
     return removed;
+  }
+
+  async failFollowingIngestTasksForSeasonWash(input: {
+    accountId: string;
+    connectedStorageId: string;
+    tmdbId: number;
+    seasonNumber: number;
+    trackedSeasonId: string;
+    errorCode: string;
+    message: string;
+    now: string;
+  }): Promise<number> {
+    let updated = 0;
+    for (const [id, task] of this.ingestTasks) {
+      if (task.status !== "following") continue;
+      if (task.accountId !== input.accountId) continue;
+      if (task.mediaType !== "series") continue;
+      if (task.acquisition !== "wait_complete") continue;
+      if (task.connectedStorageId !== null && task.connectedStorageId !== input.connectedStorageId) {
+        continue;
+      }
+      const sameSeason =
+        task.trackedSeasonId === input.trackedSeasonId ||
+        (task.tmdbId === input.tmdbId && task.seasonNumber === input.seasonNumber);
+      if (!sameSeason) continue;
+      this.ingestTasks.set(id, {
+        ...task,
+        status: "failed",
+        message: input.message,
+        alreadyExists: false,
+        reason: null,
+        error: { code: input.errorCode, message: input.message, retryable: false },
+        updatedAt: input.now,
+        finishedAt: input.now,
+      });
+      updated += 1;
+    }
+    return updated;
   }
 
   async getAccountSetting(accountId: string, key: string): Promise<string | null> {

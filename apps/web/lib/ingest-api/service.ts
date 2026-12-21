@@ -17,6 +17,8 @@ import {
   queueTrackingInitialization,
   registerSeasonWash,
   resolveIngestAcquisition,
+  SEASON_WASH_CANCELLED_ERROR_CODE,
+  SEASON_WASH_CANCELLED_MESSAGE,
   seasonStartEpisode,
   userMessageDrive,
   type IngestAcquisition,
@@ -180,10 +182,10 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-const INGEST_TASK_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const INGEST_TASK_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
 let lastIngestPruneAt = 0;
 
-/** Opportunistic housekeeping: contract §7.3 keeps task rows for 30 days. */
+/** Opportunistic housekeeping: keep terminal task rows for 365 days; never prune following tasks. */
 async function pruneOldIngestTasks(repository: WorkflowRepository): Promise<void> {
   const now = Date.now();
   if (now - lastIngestPruneAt < 60 * 60 * 1000) return;
@@ -675,6 +677,13 @@ async function ingestErrorFromRun(
   task: IngestTask,
   run: PersistedWorkflowRunSnapshot,
 ): Promise<IngestTaskError> {
+  if (run.workflowRun.auditEvents.some((event) => event.type === "season_wash_cancelled")) {
+    return {
+      code: SEASON_WASH_CANCELLED_ERROR_CODE,
+      message: SEASON_WASH_CANCELLED_MESSAGE,
+      retryable: false,
+    };
+  }
   const messages = run.workflowRun.auditEvents.map((event) => event.message).join(" | ");
   if (messages.includes("EMBY_UNAVAILABLE")) {
     return { code: "EMBY_UNAVAILABLE", message: "Emby 不可达", retryable: true };

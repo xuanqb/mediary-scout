@@ -19,6 +19,9 @@ export type IngestAcquisitionOption = IngestAcquisition | "auto";
 /** Why a task carries `no_resource`. Movies only — a series never reports it. */
 export type IngestNoResourceReason = "NO_RESOURCE" | "UNRELEASED";
 
+export const SEASON_WASH_CANCELLED_ERROR_CODE = "SEASON_WASH_CANCELLED";
+export const SEASON_WASH_CANCELLED_MESSAGE = "已手动取消洗版";
+
 export interface IngestTaskError {
   code: string;
   message: string;

@@ -142,16 +142,33 @@ describe("ingest task persistence (SQLite)", () => {
     }
   });
 
-  it("prunes tasks older than the cutoff", async () => {
+  it("prunes only terminal tasks older than the cutoff and keeps following tasks", async () => {
     const repository: SqliteWorkflowRepository = createSqliteWorkflowRepository({ path: ":memory:" });
     try {
       await repository.createIngestTask({
-        ...makeTask("old", "ingest_old"),
+        ...makeTask("old_terminal", "ingest_old_terminal"),
+        status: "completed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-02T00:00:00.000Z",
+      });
+      await repository.createIngestTask({
+        ...makeTask("old_following", "ingest_old_following"),
+        status: "following",
         createdAt: "2026-01-01T00:00:00.000Z",
         updatedAt: "2026-01-01T00:00:00.000Z",
       });
+      await repository.createIngestTask({
+        ...makeTask("recent_terminal", "ingest_recent_terminal"),
+        status: "failed",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+        finishedAt: "2026-03-01T00:00:00.000Z",
+      });
       expect(await repository.pruneIngestTasks("2026-02-01T00:00:00.000Z")).toBe(1);
-      expect(await repository.getIngestTask("ingest_old")).toBeNull();
+      expect(await repository.getIngestTask("ingest_old_terminal")).toBeNull();
+      expect(await repository.getIngestTask("ingest_old_following")).not.toBeNull();
+      expect(await repository.getIngestTask("ingest_recent_terminal")).not.toBeNull();
     } finally {
       repository.close();
     }

@@ -58,6 +58,8 @@ import {
   queueTrackingInitialization,
   registerSeasonWash,
   enqueuePendingSeasonWash,
+  SEASON_WASH_CANCELLED_ERROR_CODE,
+  SEASON_WASH_CANCELLED_MESSAGE,
   reserveMovie,
   enqueueUrgentReplaceRequests,
   runQueuedMovieAcquisition,
@@ -1087,6 +1089,20 @@ export async function cancelSeasonWash(
     return { status: "not_found", message: "该季没有进行中的洗版。" };
   }
   await repository.deleteSeasonWash({ accountId, drive, trackedSeasonId: state.season.id });
+  try {
+    await repository.failFollowingIngestTasksForSeasonWash({
+      accountId,
+      connectedStorageId: workspace.id,
+      tmdbId,
+      seasonNumber,
+      trackedSeasonId: state.season.id,
+      errorCode: SEASON_WASH_CANCELLED_ERROR_CODE,
+      message: SEASON_WASH_CANCELLED_MESSAGE,
+      now: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.warn(`[ingest] could not mark cancelled wash tasks for ${state.season.id}: ${String(error)}`);
+  }
   if (wash.createdTracking && !state.episodes.some((episode) => episode.obtained)) {
     try {
       const untracked = await untrackTrackedTitle(tmdbId, storageId, "tv", seasonNumber);

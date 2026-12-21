@@ -1611,7 +1611,42 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
   }
 
   async pruneIngestTasks(olderThan: string): Promise<number> {
-    return this.db.prepare("DELETE FROM ingest_tasks WHERE created_at < ?").run(olderThan).changes;
+    return this.db
+      .prepare("DELETE FROM ingest_tasks WHERE status <> 'following' AND created_at < ?")
+      .run(olderThan).changes;
+  }
+
+  async failFollowingIngestTasksForSeasonWash(input: {
+    accountId: string;
+    connectedStorageId: string;
+    tmdbId: number;
+    seasonNumber: number;
+    trackedSeasonId: string;
+    errorCode: string;
+    message: string;
+    now: string;
+  }): Promise<number> {
+    return this.db
+      .prepare(
+        "UPDATE ingest_tasks SET status = 'failed', message = ?, already_exists = 0, reason = NULL, " +
+          "error_code = ?, error_message = ?, error_retryable = 0, updated_at = ?, finished_at = ? " +
+          "WHERE status = 'following' AND account_id = ? AND media_type = 'series' " +
+          "AND acquisition = 'wait_complete' " +
+          "AND (connected_storage_id = ? OR connected_storage_id IS NULL) " +
+          "AND (tracked_season_id = ? OR (tmdb_id = ? AND season_number = ?))",
+      )
+      .run(
+        input.message,
+        input.errorCode,
+        input.message,
+        input.now,
+        input.now,
+        input.accountId,
+        input.connectedStorageId,
+        input.trackedSeasonId,
+        input.tmdbId,
+        input.seasonNumber,
+      ).changes;
   }
 
   async updateIngestTask(task: IngestTask): Promise<void> {

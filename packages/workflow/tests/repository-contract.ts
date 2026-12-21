@@ -10,6 +10,12 @@ import type { TransferAttempt } from "../src/domain.js";
 import { workflowPersistenceFixture } from "./workflow-fixtures.js";
 import { queueReplaceRequest } from "../src/replace-request.js";
 import { handleWorkflowRunFailure } from "../src/worker.js";
+import {
+  ingestPayloadSignature,
+  SEASON_WASH_CANCELLED_ERROR_CODE,
+  SEASON_WASH_CANCELLED_MESSAGE,
+  type IngestTask,
+} from "../src/ingest-tasks.js";
 
 /** A factory that yields a FRESH, empty repository and a teardown. Postgres/SQLite
  *  return async; InMemory is sync — accept both. */
@@ -3185,6 +3191,167 @@ export function runRepositoryContract(name: string, harness: RepoHarness): void 
         });
         // Must scope-filter FIRST: return cs_A's run, not the newer cs_B run (and not null).
         expect(found?.workflowRun.id).toBe("run_fa_A");
+      });
+    });
+
+    describe("ingest tasks", () => {
+      function ingestTask(overrides: Partial<IngestTask> & { id: string; requestId: string }): IngestTask {
+        const at = "2026-01-01T00:00:00.000Z";
+        return {
+          accountId: "acct_default",
+          tmdbId: 275297,
+          mediaType: "series",
+          acquisition: "wait_complete",
+          seasonNumber: 2,
+          year: 2026,
+          title: "走马上任",
+          status: "following",
+          message: "已受理",
+          alreadyExists: false,
+          reason: null,
+          error: null,
+          workflowRunId: null,
+          trackedSeasonId: "tmdb_tv_275297_s2",
+          connectedStorageId: "cs_1",
+          payloadSignature: ingestPayloadSignature({
+            tmdbId: 275297,
+            mediaType: "series",
+            seasonNumber: 2,
+            year: 2026,
+          }),
+          createdAt: at,
+          updatedAt: at,
+          finishedAt: null,
+          ...overrides,
+        };
+      }
+
+      it("pruneIngestTasks drops only terminal tasks created before cutoff and keeps following tasks", async () => {
+        const repo = await fresh();
+        await repo.createIngestTask(
+          ingestTask({
+            id: "ingest_old_done",
+            requestId: "req_old_done",
+            status: "completed",
+            finishedAt: "2026-01-02T00:00:00.000Z",
+          }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "ingest_old_failed",
+            requestId: "req_old_failed",
+            status: "failed",
+            finishedAt: "2026-01-02T00:00:00.000Z",
+          }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "ingest_old_follow",
+            requestId: "req_old_follow",
+            status: "following",
+          }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "ingest_new_done",
+            requestId: "req_new_done",
+            status: "completed",
+            createdAt: "2026-06-01T00:00:00.000Z",
+            updatedAt: "2026-06-01T00:00:00.000Z",
+            finishedAt: "2026-06-01T00:00:00.000Z",
+          }),
+        );
+
+        expect(await repo.pruneIngestTasks("2026-02-01T00:00:00.000Z")).toBe(2);
+        expect(await repo.getIngestTask("ingest_old_done")).toBeNull();
+        expect(await repo.getIngestTask("ingest_old_failed")).toBeNull();
+        expect(await repo.getIngestTask("ingest_old_follow")).not.toBeNull();
+        expect(await repo.getIngestTask("ingest_new_done")).not.toBeNull();
+      });
+
+      it("failFollowingIngestTasksForSeasonWash terminates only matching following wait_complete tasks", async () => {
+        const repo = await fresh();
+        await repo.createIngestTask(
+          ingestTask({ id: "match_tracked", requestId: "req_match_tracked" }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "match_fallback",
+            requestId: "req_match_fallback",
+            trackedSeasonId: null,
+            connectedStorageId: null,
+          }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "skip_ongoing",
+            requestId: "req_skip_ongoing",
+            acquisition: "track_ongoing",
+          }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "skip_other_drive",
+            requestId: "req_skip_other_drive",
+            connectedStorageId: "cs_2",
+          }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "skip_other_season",
+            requestId: "req_skip_other_season",
+            seasonNumber: 3,
+            trackedSeasonId: "tmdb_tv_275297_s3",
+          }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "skip_completed",
+            requestId: "req_skip_completed",
+            status: "completed",
+            finishedAt: "2026-01-02T00:00:00.000Z",
+          }),
+        );
+        await repo.createIngestTask(
+          ingestTask({
+            id: "skip_other_account",
+            requestId: "req_skip_other_account",
+            accountId: "acct_other",
+          }),
+        );
+
+        const now = "2026-12-21T02:30:00.000Z";
+        const updated = await repo.failFollowingIngestTasksForSeasonWash({
+          accountId: "acct_default",
+          connectedStorageId: "cs_1",
+          tmdbId: 275297,
+          seasonNumber: 2,
+          trackedSeasonId: "tmdb_tv_275297_s2",
+          errorCode: SEASON_WASH_CANCELLED_ERROR_CODE,
+          message: SEASON_WASH_CANCELLED_MESSAGE,
+          now,
+        });
+        expect(updated).toBe(2);
+
+        for (const id of ["match_tracked", "match_fallback"]) {
+          const task = await repo.getIngestTask(id);
+          expect(task?.status).toBe("failed");
+          expect(task?.message).toBe(SEASON_WASH_CANCELLED_MESSAGE);
+          expect(task?.alreadyExists).toBe(false);
+          expect(task?.reason).toBeNull();
+          expect(task?.error).toEqual({
+            code: SEASON_WASH_CANCELLED_ERROR_CODE,
+            message: SEASON_WASH_CANCELLED_MESSAGE,
+            retryable: false,
+          });
+          expect(task?.updatedAt).toBe(now);
+          expect(task?.finishedAt).toBe(now);
+        }
+
+        for (const id of ["skip_ongoing", "skip_other_drive", "skip_other_season", "skip_other_account"]) {
+          expect((await repo.getIngestTask(id))?.status).toBe("following");
+        }
+        expect((await repo.getIngestTask("skip_completed"))?.status).toBe("completed");
       });
     });
 

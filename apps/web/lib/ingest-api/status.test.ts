@@ -286,4 +286,45 @@ describe("resolveTaskStatus", () => {
     expect(resolved.error?.code).toBe("EMBY_UNAVAILABLE");
     expect(resolved.error?.retryable).toBe(true);
   });
+
+  it("maps season_wash_cancelled runs to non-retryable SEASON_WASH_CANCELLED", async () => {
+    const title = tvTitle(1006);
+    const repository = new InMemoryWorkflowRepository();
+    const queued = await queueTrackingInitialization({
+      title,
+      season: seasonOf(title, 4, 4),
+      keyword: title.title,
+      repository,
+    });
+    const snapshot = (await repository.getWorkflowRunSnapshot(queued.workflowRunId!))!;
+    await repository.saveWorkflowRunSnapshot({
+      ...snapshot,
+      workflowRun: {
+        ...snapshot.workflowRun,
+        status: "failed",
+        finishedAt: "2026-12-21T02:00:00.000Z",
+        auditEvents: [
+          ...snapshot.workflowRun.auditEvents,
+          { type: "season_wash_cancelled", message: "Wash cancelled before start" },
+        ],
+      },
+      keepCurrentEpisodes: true,
+    });
+
+    const task = taskOf({
+      tmdbId: title.tmdbId,
+      mediaType: "series",
+      acquisition: "wait_complete",
+      seasonNumber: 2,
+      workflowRunId: queued.workflowRunId,
+    });
+    const resolved = await resolveTaskStatus(task, repository);
+    expect(resolved.status).toBe("failed");
+    expect(resolved.message).toBe("已手动取消洗版");
+    expect(resolved.error).toEqual({
+      code: "SEASON_WASH_CANCELLED",
+      message: "已手动取消洗版",
+      retryable: false,
+    });
+  });
 });
