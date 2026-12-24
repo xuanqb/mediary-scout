@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense, cache, type ReactNode } from "react";
-import { TriangleAlert } from "lucide-react";
+import { ExternalLink, TriangleAlert } from "lucide-react";
 import { formatByteSize, isMovieUnreleased, type EpisodeDisplayState } from "@media-track/workflow";
 import { AcquiringPoller } from "../../../components/acquiring-poller";
 import { AcquisitionLockProvider } from "../../../components/acquisition-lock";
@@ -24,6 +24,7 @@ import { AgentMemoryNotes } from "../../../components/agent-memory-panel";
 import { UserMessageThread } from "../../../components/user-message-thread";
 import { isDemoMode } from "../../../lib/demo-mode";
 import { tmdbImageUrl } from "../../../lib/tmdb-image-url";
+import { tmdbTitleUrl, type TmdbTitleKind } from "../../../lib/tmdb-url";
 import type { DemoAcquisitionEntry } from "../../../lib/demo-session";
 import {
   getDetailView,
@@ -250,6 +251,8 @@ function TvHub({
             {view.originalTitle && view.originalTitle !== view.title
               ? ` · ${view.originalTitle}`
               : ""}
+            {" · "}
+            <TmdbLink kind="tv" tmdbId={view.tmdbId} />
           </p>
           <div className="hub-actions">
             {/* Single-season titles get their button on the season row. */}
@@ -399,7 +402,9 @@ function MovieHub({
               <h1>
                 {view.title} <span className="hub-year">({view.year})</span>
               </h1>
-              <p className="hub-attributes">电影</p>
+              <p className="hub-attributes">
+                电影 · <TmdbLink kind="movie" tmdbId={view.tmdbId} />
+              </p>
               <div className="hub-actions">
                 {view.state === "untracked" ? (
                   <RequestTrackButton
@@ -447,6 +452,21 @@ function MovieHub({
       </section>
     </SwapKeepProvider>
     </AcquisitionLockProvider>
+  );
+}
+
+/** External TMDB page for the title, shown at the end of the header's attribute line. */
+function TmdbLink({ kind, tmdbId }: { kind: TmdbTitleKind; tmdbId: number }) {
+  return (
+    <a
+      className="hub-external-link"
+      href={tmdbTitleUrl(kind, tmdbId)}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      在 TMDB 查看
+      <ExternalLink size={13} aria-hidden />
+    </a>
   );
 }
 
