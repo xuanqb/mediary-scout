@@ -339,7 +339,10 @@ export async function getTitleHubView(tmdbId: number, storageId?: string): Promi
       const airedCount = seasonAiredInScope({ ...tracked.season, totalEpisodes, latestAiredEpisode });
       // view.obtainedCount is already restricted to the subscription range.
       const obtainedCount = view?.obtainedCount ?? 0;
-      const allAiredObtained = totalEpisodes > 0 && latestAiredEpisode >= totalEpisodes && obtainedCount >= airedCount;
+      // Coverage = drive-obtained ∪ Emby (mirrors seasonFullyCovered / bridge
+      // graduation): an Emby-only episode must not leave a finished season active.
+      const coveredCount = obtainedCount + (view?.inEmbyCount ?? 0);
+      const allAiredCovered = totalEpisodes > 0 && latestAiredEpisode >= totalEpisodes && coveredCount >= airedCount;
       const allCompleted = seasonGroup.every((s) => s.season.status === "completed");
       seasons.push({
         seasonNumber,
@@ -347,7 +350,7 @@ export async function getTitleHubView(tmdbId: number, storageId?: string): Promi
         latestAiredEpisode,
         startEpisode,
         tracked: true,
-        status: allCompleted || allAiredObtained ? "completed" : "active",
+        status: allCompleted || allAiredCovered ? "completed" : "active",
         obtainedCount,
         missingAiredCount: view?.missingAiredCount ?? 0,
         inEmbyCount: view?.inEmbyCount ?? 0,

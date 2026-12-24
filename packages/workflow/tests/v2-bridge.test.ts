@@ -418,4 +418,44 @@ describe("bridgeV2WorkflowToResult — V2 facts → per-season WorkflowResult sh
     // E01 is Emby-present, so the report must not call it a gap.
     expect(result.notification.report?.realMissing).not.toContain("E01");
   });
+
+  it("fully-aired season whose remaining episodes are Emby-only graduates to completed", () => {
+    const result = bridgeV2WorkflowToResult({
+      title,
+      mode: "type3",
+      seasons: [{ seasonNumber: 1, totalEpisodes: 3, latestAiredEpisode: 3, qualityPreference: "4K" }],
+      v2: v2Result({
+        obtained: ["S01E03"],
+        embyAvailable: ["S01E01", "S01E02"],
+      }),
+      workflowRunId: "run-x",
+      now: () => "2026-12-24T00:00:00.000Z",
+    });
+
+    const season = result.seasons[0]!;
+    // Coverage = obtained ∪ availableInEmby — no longer stuck active.
+    expect(season.season.status).toBe("completed");
+    const e1 = season.episodes.find((episode) => episode.episodeCode === "S01E01")!;
+    // Emby presence is coverage, never Obtained.
+    expect(e1.obtained).toBe(false);
+    expect(e1.availableInEmby).toBe(true);
+    expect(result.notification.report?.status).toBe("complete");
+  });
+
+  it("Emby-only episodes do NOT graduate a season that still has an aired gap", () => {
+    const result = bridgeV2WorkflowToResult({
+      title,
+      mode: "type3",
+      seasons: [{ seasonNumber: 1, totalEpisodes: 3, latestAiredEpisode: 3, qualityPreference: "4K" }],
+      v2: v2Result({
+        obtained: ["S01E03"],
+        embyAvailable: ["S01E01"],
+        stillMissing: ["S01E02"],
+      }),
+      workflowRunId: "run-x",
+      now: () => "2026-12-24T00:00:00.000Z",
+    });
+
+    expect(result.seasons[0]!.season.status).toBe("active");
+  });
 });

@@ -1,6 +1,7 @@
 import {
   episodeNumberFromCode,
   seasonEpisodesInScope,
+  seasonFullyCovered,
   seasonStartEpisode,
 } from "./domain.js";
 import type {
@@ -50,7 +51,7 @@ function formatSeasonRange(seasons: number[]): string {
 interface SeasonFacts {
   realMissing: string[]; // aired-but-not-obtained, short codes
   seasonFinished: boolean;
-  fullyObtained: boolean;
+  fullyCovered: boolean;
   /** Highest obtained episode number (may exceed the aired cursor → provider-ahead). */
   maxObtainedEpisode: number;
   /** A resource ran ahead of TMDB: we hold episodes past the latest-aired cursor. */
@@ -71,17 +72,15 @@ function seasonFacts(season: TrackedSeason, episodes: EpisodeState[]): SeasonFac
   const realMissing = aired
     .filter((episode) => !episode.obtained && !episode.availableInEmby)
     .map((episode) => shortCode(episode.episodeCode));
-  const obtained = episodes.filter((episode) => episode.obtained && inScope(episode));
   const seasonFinished = season.latestAiredEpisode >= season.totalEpisodes;
-  const fullyObtained =
-    seasonFinished &&
-    realMissing.length === 0 &&
-    obtained.length >= seasonEpisodesInScope(season);
+  // Coverage (drive-obtained ∪ Emby), the same rule that graduates the season —
+  // an Emby-only episode must not make a finished season report as still airing.
+  const fullyCovered = seasonFullyCovered({ season, episodes });
   const maxObtainedEpisode = episodes
     .filter((episode) => episode.obtained)
     .reduce((max, episode) => Math.max(max, episodeNumberFromCode(episode.episodeCode)), 0);
   const providerAhead = maxObtainedEpisode > season.latestAiredEpisode;
-  return { realMissing, seasonFinished, fullyObtained, maxObtainedEpisode, providerAhead };
+  return { realMissing, seasonFinished, fullyCovered, maxObtainedEpisode, providerAhead };
 }
 
 export interface SeasonReportInput {
@@ -149,7 +148,7 @@ export function emptyRunOutcome(
  * episodes reads as a clean "airing", not as a perpetual gap.
  */
 export function buildSeasonReport(input: SeasonReportInput): NotificationReport {
-  const { realMissing, fullyObtained, maxObtainedEpisode, providerAhead } = seasonFacts(
+  const { realMissing, fullyCovered, maxObtainedEpisode, providerAhead } = seasonFacts(
     input.season,
     input.episodes,
   );
@@ -169,7 +168,7 @@ export function buildSeasonReport(input: SeasonReportInput): NotificationReport 
 
   let status: NotificationReportStatus;
   let lines: string[];
-  if (fullyObtained) {
+  if (fullyCovered) {
     status = "complete";
     const startEpisode = seasonStartEpisode(input.season);
     lines =
@@ -242,7 +241,7 @@ export function buildSeriesReport(input: {
   const partial: { seasonNumber: number; missing: string[] }[] = [];
   for (const entry of input.seasons) {
     const facts = seasonFacts(entry.season, entry.episodes);
-    if (facts.fullyObtained) {
+    if (facts.fullyCovered) {
       complete.push(entry.season.seasonNumber);
     } else if (facts.realMissing.length > 0) {
       partial.push({ seasonNumber: entry.season.seasonNumber, missing: facts.realMissing });

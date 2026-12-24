@@ -839,6 +839,67 @@ describe("runScheduledType3Monitoring (V2 engine)", () => {
   });
 });
 
+describe("runScheduledType3Monitoring — Emby outage (fail-open) keeps stored Emby flags", () => {
+  it("retains availableInEmby on lookup failure: no re-search, season still graduates", async () => {
+    const repository = new InMemoryWorkflowRepository();
+    const { title, season } = trackedFixture("emby_outage");
+    const episodes = createEpisodeStates({
+      trackedSeasonId: season.id,
+      seasonNumber: season.seasonNumber,
+      totalEpisodes: season.totalEpisodes,
+      latestAiredEpisode: season.latestAiredEpisode,
+    }).map((episode) =>
+      episode.episodeCode === "S01E01"
+        ? { ...episode, obtained: false, availableInEmby: true }
+        : { ...episode, obtained: true },
+    );
+    await repository.saveWorkflowRunSnapshot({
+      title,
+      season,
+      workflowRun: {
+        id: "seed_emby_outage",
+        kind: "type2_init",
+        status: "succeeded",
+        trackedSeasonId: season.id,
+        startedAt: fixedNow(),
+        finishedAt: fixedNow(),
+        auditEvents: [],
+      },
+      episodes,
+      resourceSnapshots: [],
+      decisions: [],
+      transferAttempts: [],
+      notifications: [],
+    });
+    const storage = new FakeStorageExecutor();
+    await seedV2Season(storage, title, season, ["S01E02"]);
+
+    const outcomes = await runScheduledType3Monitoring({
+      repository,
+      resourceProvider: emptyProvider(),
+      storage,
+      // The no-op path only: if the Emby flag were forgotten, E01 would read as a
+      // gap and the agent would run (and this model would throw).
+      model: throwingModel(),
+      storageParentDirectoryId: "library_root",
+      now: fixedNow,
+      createWorkflowRunId: () => "run_emby_outage",
+      resolveAccountContext: async () => ({
+        emby: async () => {
+          throw new Error("emby down");
+        },
+      }),
+    });
+
+    expect(outcomes[0]).toMatchObject({ trackedSeasonId: season.id, status: "ran" });
+    const saved = await repository.getWorkflowRunSnapshot("run_emby_outage");
+    expect(saved?.season.status).toBe("completed");
+    const e1 = saved?.episodes.find((episode) => episode.episodeCode === "S01E01");
+    expect(e1?.availableInEmby).toBe(true);
+    expect(e1?.obtained).toBe(false);
+  });
+});
+
 describe("runScheduledType3Monitoring — maxConcurrentRuns", () => {
   /** Three gapped shows: two on drive A, one on drive B. The model holds every call
    *  until the test counts who is in flight, so overlap is observed, not inferred. */

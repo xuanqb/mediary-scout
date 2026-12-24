@@ -239,6 +239,19 @@ describe("buildSeasonReport", () => {
     expect(report.lines[0]).toContain("已完整获取");
   });
 
+  it("reads as complete when a finished season is covered by drive-obtained + Emby-only episodes", () => {
+    const s = season({ totalEpisodes: 12, latestAiredEpisode: 12, status: "completed" });
+    const states = episodes({ season: s, obtained: codes(1, 11, 12) }).map((episode) =>
+      codes(1, 1, 10).includes(episode.episodeCode)
+        ? { ...episode, obtained: false, availableInEmby: true }
+        : episode,
+    );
+    const report = buildSeasonReport({ titleName: "诛仙", season: s, episodes: states });
+    expect(report.status).toBe("complete");
+    expect(report.lines[0]).toContain("已完整获取");
+    expect(report.realMissing).toEqual([]);
+  });
+
   it("renders the no-coverage shape", () => {
     const s = season();
     const report = buildSeasonReport({ titleName: "迷雾追踪", season: s, episodes: episodes({ season: s, obtained: [] }), noCoverage: true });

@@ -2,7 +2,7 @@ import {
   createEpisodeStates,
   episodeNumberFromCode,
   episodePartsFromCode,
-  seasonEpisodesInScope,
+  seasonFullyCovered,
   seasonStartEpisode,
   type AgentDecision,
   type AuditEvent,
@@ -217,36 +217,30 @@ function bridgeSeason(input: {
     });
   }
 
-  // A season is "completed" ONLY when it is actually fully ACQUIRED — every
-  // aired episode in the SUBSCRIPTION range obtained and the obtained count
-  // covering the whole in-scope season — never merely because every episode has
-  // AIRED. (A subscription that starts at E11 legitimately has E01–E10 absent.)
-  // A 完结 (fully-aired) drama whose acquisition left gaps must stay "active" so
-  // the daily patrol keeps filling it; grading it "completed" on airing alone
+  // A season graduates to "completed" ONLY when it is fully AIRED and fully
+  // COVERED: every aired episode in the SUBSCRIPTION range is obtained on a
+  // tracked drive OR already available in Emby (ADR 0001: Emby counts for
+  // coverage, never as Obtained) — never merely because every episode has AIRED.
+  // (A subscription that starts at E11 legitimately has E01–E10 absent.)
+  // A 完结 (fully-aired) drama whose acquisition left real gaps must stay "active"
+  // so the daily patrol keeps filling it; grading it "completed" on airing alone
   // made the patrol skip it forever (这一秒过火 缺 1-13, 永不消逝的电波 缺全集, 醒来 缺 21).
+  // Emby-only episodes previously blocked graduation forever (诛仙 S4 E01–E10 in
+  // Emby, E11–E26 obtained → stuck 追更中 with nothing left to patrol).
   //
   // intent.status is deliberately NOT trusted here: this bridge is the sole
-  // post-creation writer of season.status, so it recomputes from the obtained
+  // post-creation writer of season.status, so it recomputes from the coverage
   // facts. A stale "completed" therefore can never stick a season that still
-  // has a real gap, and if TMDB later grows the season the new gap correctly
-  // reverts it to active so the patrol resumes. The graduation season-sync.ts
-  // promises ("only the finale — all obtained — graduates it to completed")
-  // happens here: an active season that becomes fully obtained turns completed
-  // so the patrol stops re-sweeping a finished show and the library drops 追更中.
+  // has a real gap. `completed` is terminal for the patrol (it skips non-active
+  // seasons, worker.ts), so a later TMDB episode-count growth only reverts the
+  // season to active when an explicit run (re-init / retry / replace / wash)
+  // runs the bridge again — the patrol alone will not re-open a finished season.
+  // The graduation season-sync.ts promises ("only the finale — all obtained —
+  // graduates it to completed") happens here: an active season that becomes
+  // fully covered turns completed so the patrol stops re-sweeping a finished
+  // show and the library drops 追更中.
+  const status: SeasonStatus = seasonFullyCovered({ season: intent, episodes }) ? "completed" : "active";
   const startEpisode = seasonStartEpisode(intent);
-  const inScope = (code: string) => {
-    const number = episodeNumberFromCode(code);
-    return number >= startEpisode && number <= intent.totalEpisodes;
-  };
-  const fullyAired = intent.totalEpisodes > 0 && intent.latestAiredEpisode >= intent.totalEpisodes;
-  const fullyObtained =
-    fullyAired &&
-    episodes
-      .filter((episode) => episode.airStatus === "aired" && inScope(episode.episodeCode))
-      .every((episode) => episode.obtained) &&
-    episodes.filter((episode) => episode.obtained && inScope(episode.episodeCode)).length >=
-      seasonEpisodesInScope(intent);
-  const status: SeasonStatus = fullyObtained ? "completed" : "active";
 
   const season: TrackedSeason = {
     id: trackedSeasonId,

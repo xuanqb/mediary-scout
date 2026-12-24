@@ -95,26 +95,45 @@ export function storageParentForTitle(
 
 /** Fail-open by default: an Emby outage must never block a user's acquisition.
  *  Provider runs (USAPI) pass `failClosed` — the contract makes an Emby outage a
- *  run failure rather than risking duplicate transfers. */
+ *  run failure rather than risking duplicate transfers.
+ *
+ *  `failed` distinguishes "Emby unreachable" from "Emby answered, nothing there":
+ *  an outage is 不知道 (ADR 0001) and must not erase the Emby flags we already
+ *  stored (see embyEpisodesForRun). Not configured is NOT a failure — there is no
+ *  Emby library in play, so the answer is simply empty. */
 async function embyEpisodes(
   resolver: ResolveEmbyAvailability | undefined,
   title: MediaTitle,
   seasons: number[],
   failClosed = false,
-): Promise<string[]> {
+): Promise<{ episodes: string[]; failed: boolean }> {
   if (!resolver) {
     if (failClosed) throw new Error("EMBY_UNAVAILABLE: network error while querying Emby (not configured)");
-    return [];
+    return { episodes: [], failed: false };
   }
   try {
-    return await resolver({ title, seasons });
+    return { episodes: await resolver({ title, seasons }), failed: false };
   } catch (error) {
     if (failClosed) throw error;
     console.warn(
       `[emby] availability lookup failed for ${title.title}: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return [];
+    return { episodes: [], failed: true };
   }
+}
+
+/** The Emby-present list a run should use. On a lookup failure, carry forward
+ *  the season's previously stored Emby flags: forgetting them turns Emby-only
+ *  episodes into 缺集 (agent re-acquires duplicates) and un-graduates a finished
+ *  season back to 追更中. */
+function embyEpisodesForRun(
+  lookup: { episodes: string[]; failed: boolean },
+  priorEpisodes: readonly EpisodeState[] | undefined,
+): string[] {
+  if (!lookup.failed) return lookup.episodes;
+  return (priorEpisodes ?? [])
+    .filter((episode) => episode.availableInEmby === true)
+    .map((episode) => episode.episodeCode);
 }
 
 /** Fail-open by default; provider runs fail closed (see embyEpisodes). */
@@ -286,7 +305,7 @@ export interface AccountWorkerContext {
   agentMemory?: boolean;
   /** Web-reference tools, resolved from the account's LLM endpoint. */
   titleResearch?: TitleResearchOptions;
-  /** Resolves Emby episodes already present for a title (fail-open: absent/throw = none). */
+  /** Resolves Emby episodes already present for a title (fail-open: absent = none, throw = keep stored flags). */
   emby?: ResolveEmbyAvailability;
   /** Resolves whether a film is already present in Emby (fail-open: absent/throw = false). */
   embyMovie?: ResolveMovieInEmby;
@@ -590,11 +609,14 @@ export async function runQueuedType2Workflow(input: {
       { providerMode: claimed.season.providerMode === true },
     );
     resolvedLlmConfig = deps.llmConfig;
-    const emby = await embyEpisodes(
-      deps.emby,
-      claimed.title,
-      [claimed.season.seasonNumber],
-      claimed.season.providerMode === true,
+    const emby = embyEpisodesForRun(
+      await embyEpisodes(
+        deps.emby,
+        claimed.title,
+        [claimed.season.seasonNumber],
+        claimed.season.providerMode === true,
+      ),
+      claimed.episodes,
     );
     const result = await runType2InitializationV2AndPersist({
       title: claimed.title,
@@ -1125,11 +1147,14 @@ async function patrolTrackedState(args: {
     try {
       // Provider runs fail closed: an Emby outage lands in the run's failure
       // audit (so USAPI sees EMBY_UNAVAILABLE) instead of escaping the sweep.
-      emby = await embyEpisodes(
-        deps.emby,
-        state.title,
-        [season.seasonNumber],
-        state.season.providerMode === true,
+      emby = embyEpisodesForRun(
+        await embyEpisodes(
+          deps.emby,
+          state.title,
+          [season.seasonNumber],
+          state.season.providerMode === true,
+        ),
+        episodes,
       );
       let result;
       try {
@@ -1628,11 +1653,14 @@ export async function runQueuedSeriesInitialization(input: {
         "Queued series initialization run is missing its season metadata",
       );
     }
-    const emby = await embyEpisodes(
-      deps.emby,
-      claimed.title,
-      seasons.map((season) => season.seasonNumber),
-      claimed.season.providerMode === true,
+    const emby = embyEpisodesForRun(
+      await embyEpisodes(
+        deps.emby,
+        claimed.title,
+        seasons.map((season) => season.seasonNumber),
+        claimed.season.providerMode === true,
+      ),
+      claimed.episodes,
     );
     const result = await runSeriesInitializationV2AndPersist({
       title: claimed.title,

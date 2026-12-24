@@ -30,6 +30,14 @@ _Avoid_: 已入库、已下载
 媒体已经在 Emby 的任意媒体库中存在。它满足覆盖判断并阻止再次搜索，但**不是** `Obtained`，也不产生网盘副本记录。
 _Avoid_: 已获取、Emby 已下载
 
+**Covered（覆盖）**：
+获取范围内某一集已有归属：网盘 `Obtained` 或 Emby `AvailableInEmby` 之一。它决定缺集与完结判断，不等于 `Obtained`。
+_Avoid_: 已获取、已入库
+
+**已完结（Completed）**：
+`TrackedSeason` 的生命周期终点：该季全季播完且订阅范围内每一集都 Covered；不再被巡检追踪。
+_Avoid_: 完结（易与全季播完混淆）
+
 **DriveLibraryRoot**：
 某块已连接网盘上，某一 `LibraryCategory` 的根路径。不同网盘可以配置不同的根路径。
 _Avoid_: 保存目录、下载路径

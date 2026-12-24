@@ -18,7 +18,8 @@ import type { EpisodeState, TrackedSeason } from "./domain.js";
  * - Already-obtained episodes keep their obtained flag and verified files.
  * - `status` is intentionally left untouched: episodes still need acquiring,
  *   so the season must stay in whatever lifecycle state it was — only the
- *   finale (all obtained) graduates it to completed.
+ *   finale (fully aired and fully covered: obtained ∪ Emby) graduates it to
+ *   completed (the bridge owns that decision).
  */
 export function syncSeasonAgainstMetadata(input: {
   season: TrackedSeason;

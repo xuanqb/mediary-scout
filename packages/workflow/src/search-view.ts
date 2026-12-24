@@ -1,4 +1,4 @@
-import { isMovieUnreleased } from "./domain.js";
+import { isMovieUnreleased, seasonFullyCovered } from "./domain.js";
 import type { EpisodeState, MediaType, TrackedSeason, WorkflowKind } from "./domain.js";
 import type { WorkflowRepository } from "./repository.js";
 import { normalizeScope, type ScopeArg } from "./workflow-scope.js";
@@ -458,11 +458,7 @@ async function actionForTrackedSeason(
 }
 
 function isFullyAcquired(state: { season: TrackedSeason; episodes: EpisodeState[] }): boolean {
-  const finished = state.season.latestAiredEpisode >= state.season.totalEpisodes;
-  const airedMissing = state.episodes.some(
-    (episode) => episode.airStatus === "aired" && !episode.obtained,
-  );
-  return finished && !airedMissing;
+  return seasonFullyCovered({ season: state.season, episodes: state.episodes });
 }
 
 function canRequestAction(): SearchCandidateAction {

@@ -161,6 +161,43 @@ export interface EpisodeState {
   verifiedFileIds: string[];
 }
 
+/**
+ * A season is fully COVERED when every episode has aired AND every in-scope
+ * episode is either drive-obtained OR already available in Emby. This is the
+ * single coverage rule behind graduation to `completed`, the "已获取" candidate
+ * label and the completion report: Emby presence counts for coverage (ADR 0001)
+ * while `Obtained` stays drive-verified, so a fully-aired season whose early
+ * episodes only exist in Emby is finished rather than stuck "追更中".
+ */
+export function seasonFullyCovered(input: {
+  season: { startEpisode?: number; totalEpisodes: number; latestAiredEpisode: number };
+  episodes: ReadonlyArray<
+    Pick<EpisodeState, "episodeCode" | "airStatus" | "obtained" | "availableInEmby">
+  >;
+}): boolean {
+  const { season, episodes } = input;
+  if (!(season.totalEpisodes > 0 && season.latestAiredEpisode >= season.totalEpisodes)) {
+    return false;
+  }
+  const start = seasonStartEpisode(season);
+  const inScope = (code: string) => {
+    const number = episodeNumberFromCode(code);
+    return number >= start && number <= season.totalEpisodes;
+  };
+  const covered = new Set(
+    episodes
+      .filter((episode) => (episode.obtained || episode.availableInEmby === true) && inScope(episode.episodeCode))
+      .map((episode) => episode.episodeCode),
+  );
+  const airedInScope = episodes.filter(
+    (episode) => episode.airStatus === "aired" && inScope(episode.episodeCode),
+  );
+  return (
+    airedInScope.every((episode) => covered.has(episode.episodeCode)) &&
+    covered.size >= seasonEpisodesInScope(season)
+  );
+}
+
 /** Live, cleaned agent progress written mid-run for the activity page's ticker +
  *  rough bar. Absent until the run starts producing work; `percent` is clamped
  *  monotonic on write. Not authoritative for anything — purely a display signal. */
