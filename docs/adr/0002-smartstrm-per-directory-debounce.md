@@ -46,3 +46,4 @@ SmartStrm 任务使用 OpenList 驱动时，`a_task` 扫描读到的是 OpenList
 - OpenList 要求对目标路径有写权限才能 `refresh`；登录 token 在进程内缓存，遇到 401/403 重新登录一次重试。
 - 刷新失败按投递失败处理（不发送 `a_task`，走原有退避重试并进入投递日志），避免对着旧缓存白扫一次后任务就从队列消失。
 - 登录与刷新均为 10 秒超时；不新增数据库表，配置仍在 `smartstrm_config`。
+- 外部契约细节（`a_task` 字段、为何 `a_task` 不自己刷新、OpenList `refresh` 语义与写权限要求）：见 [research/2026-12-18-smartstrm-openlist-contract.md](../research/2026-12-18-smartstrm-openlist-contract.md)。

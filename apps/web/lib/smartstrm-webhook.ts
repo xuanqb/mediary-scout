@@ -18,6 +18,9 @@ import {
  * Only drives the user switched SmartStrm on for take part, so a drive Emby
  * already mounts directly (e.g. 115) stays untouched — that per-drive opt-in is
  * the switch, not a brand rule. The mount prefix only shapes the path.
+ *
+ * External contract notes (a_task fields, why a_task does NOT refresh OpenList
+ * itself, OpenList refresh semantics): docs/research/2026-12-18-smartstrm-openlist-contract.md
  */
 
 /** Settings keys (account-scoped; pending/log deliberately have no global fallback). */
