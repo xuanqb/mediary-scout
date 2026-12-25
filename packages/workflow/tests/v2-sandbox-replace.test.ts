@@ -1077,6 +1077,24 @@ describe("TaskSandbox — replace: a replaced names that episode's own new file(
     return { sandbox, storage, results, old13, land, moveIn, landExternalSubtitle };
   }
 
+  it("a new file moved into the season dir and then taken over by an external ingest is still accepted as replaced", async () => {
+    const { sandbox, storage, results, land, moveIn } = await fileSetup();
+    const [new13] = await land("c13");
+    await moveIn([new13!]);
+    // USAPI picks the delivered file up immediately and moves it into the media library.
+    const library = await storage.createDirectory({ name: "library", parentId: "root" });
+    await storage.moveFiles({ fileIds: [new13!], targetDirectoryId: library });
+    await sandbox.markObtained({ codes: ["S01E13"] });
+    await expect(
+      sandbox.reportReplacement({
+        results: [{ episode: "S01E13", outcome: "replaced", candidateId: "c13", fileIds: [new13!], note: "喵萌版" }],
+      }),
+    ).resolves.toEqual({ recorded: 1, ignored: [] });
+    expect(results).toMatchObject([
+      { episode: "S01E13", outcome: "replaced", candidateId: "c13", fileIds: [new13!], sizeBytes: 1_100_000_000 },
+    ]);
+  });
+
   it("E24 cannot ride on E13's new file: once E13 is reported with it, E24 naming it is REUSED; a made-up id is UNKNOWN", async () => {
     const { sandbox, results, land, moveIn } = await fileSetup();
     const [new13] = await land("c13");

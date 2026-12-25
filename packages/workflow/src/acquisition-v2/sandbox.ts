@@ -521,6 +521,12 @@ export class TaskSandbox {
   private readonly protectedFiles = new Map<string, { file: SimTreeFile; dirLabel: string }>();
   /** Episodes already reported this run, with the outcome recorded. */
   private readonly reportedEpisodes = new Map<string, "replaced" | "not_found">();
+  /** Files this run moved into a target dir and verified there (keyed by season, or
+   *  "movie"). An external ingest (USAPI) may take delivered files over immediately,
+   *  moving them into the media library before reportReplacement re-lists the dir —
+   *  this is the fallback evidence that they really landed. Invalidated when the
+   *  sandbox itself deletes the file. */
+  private readonly landedInTarget = new Map<number | "movie", Map<string, SimTreeFile>>();
   /** Episodes the agent rejected via rejectCurrentSource (in order). */
   private readonly rejectedEpisodes: string[] = [];
   /** Episodes the agent declared have no old file in the library (a rejectCurrentSource
@@ -647,7 +653,26 @@ export class TaskSandbox {
   private markThrown(fileIds: readonly string[]): void {
     for (const id of fileIds) {
       if (this.materializedBy.has(id)) this.filePlace.set(id, "thrown");
+      for (const landed of this.landedInTarget.values()) landed.delete(id);
     }
+  }
+
+  /** Record files verified in their target dir after this run moved them there. */
+  private recordLandedInTarget(key: number | "movie", files: readonly SimTreeFile[]): void {
+    if (files.length === 0) return;
+    const map = this.landedInTarget.get(key) ?? new Map<string, SimTreeFile>();
+    for (const file of files) map.set(file.id, file);
+    this.landedInTarget.set(key, map);
+  }
+
+  /** Live target dir listing plus files this run moved there and verified, for when
+   *  an external ingest already took them away (reportReplacement's live listing
+   *  would otherwise read as not_found). */
+  private targetView(key: number | "movie", live: Map<string, SimTreeFile>): Map<string, SimTreeFile> {
+    const landed = this.landedInTarget.get(key);
+    if (!landed) return live;
+    for (const [id, file] of landed) if (!live.has(id)) live.set(id, file);
+    return live;
   }
 
   /** Take the link synchronously, before the transfer await. Returns the hold
@@ -1374,7 +1399,19 @@ export class TaskSandbox {
         seasons[move.season] = await this.listTreeOf(move.targetDir);
       }
     }
-    return { seasons, staging: await this.listTreeOf(this.stagingDirectoryId) };
+    const staging = await this.listTreeOf(this.stagingDirectoryId);
+    // Remember the moved files as landed evidence. A file USAPI already took over
+    // may be missing from the re-read; the move itself succeeded, so fall back to its
+    // pre-move staging entry (same id/size/isVideo) for reportReplacement.
+    for (const move of resolved) {
+      const tree = move.season !== undefined ? seasons[move.season]! : staging;
+      const byId = new Map(tree.map((file) => [file.id, file]));
+      const landed = move.files
+        .map((file) => byId.get(file.fileId) ?? stagingById.get(file.fileId))
+        .filter((file): file is SimTreeFile => file !== undefined);
+      this.recordLandedInTarget(move.season ?? "movie", landed);
+    }
+    return { seasons, staging };
   }
 
   /**
@@ -1761,7 +1798,9 @@ export class TaskSandbox {
         `FLATTEN_NOT_DONE: ${unlifted.length} file(s) did not move out of their wrapper (${unlifted.map((file) => file.id).join(",")}) — the wrapper holding them was kept; call flattenMovie again`,
       );
     }
-    return { movie: await this.listTreeOf(root) };
+    const movie = await this.listTreeOf(root);
+    this.recordLandedInTarget("movie", movie.filter((file) => liftedIds.has(file.id)));
+    return { movie };
   }
 
   /** The agent's `finish` tool. On a replace run it is refused while an episode the
@@ -2323,12 +2362,16 @@ export class TaskSandbox {
     const anyReplaced = toCheck.some((r) => r.outcome === "replaced");
     const movieRun = this.isMovieRun();
     const movieLive =
-      anyReplaced && movieRun ? new Map((await this.inspectTargetDir()).map((file) => [file.id, file])) : new Map<string, SimTreeFile>();
+      anyReplaced && movieRun
+        ? this.targetView("movie", new Map((await this.inspectTargetDir()).map((file) => [file.id, file])))
+        : new Map<string, SimTreeFile>();
     const liveBySeason = new Map<number, Map<string, SimTreeFile>>();
     if (anyReplaced && !movieRun) {
       const seasons = [...this.seasonDirs.keys()];
       const trees = await Promise.all(seasons.map((season) => this.inspectTargetDir({ season })));
-      seasons.forEach((season, i) => liveBySeason.set(season, new Map(trees[i]!.map((file) => [file.id, file]))));
+      seasons.forEach((season, i) =>
+        liveBySeason.set(season, this.targetView(season, new Map(trees[i]!.map((file) => [file.id, file])))),
+      );
     }
     // The live set an episode's files must be in: its OWN season's dir (TV) or the movie dir.
     const liveFor = (episode: string): Map<string, SimTreeFile> => {
