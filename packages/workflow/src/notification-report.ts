@@ -519,43 +519,63 @@ export function landedSize(report: NotificationReport): { label: string; value: 
 }
 
 /**
- * Which part of the digest a run belongs to: it gained something this sweep
- * (搜到了), it searched and still found nothing (没搜到), or it was checked and
- * needed nothing (已是最新)。分组按结果而不是按时间, so a user reads "今天拿到了
- * 什么" and "还差什么" as two blocks instead of an interleaved timeline.
+ * Which block of the digest a run belongs to: 新增 (landed something this sweep),
+ * 洗版/换源 (a replace or season-wash run actually swapped files), 暂未找到
+ * (searched and found nothing / system fault), 追完 (graduated, no longer tracked),
+ * or 已是最新 (checked, nothing to do)。分组按结果细分，so a user reads each
+ * outcome as its own block instead of an interleaved timeline; 追完 sinks to the
+ * tail because it needs no action.
  */
-type DigestTier = "updated" | "missing" | "current";
+type DigestTier = "added" | "replaced" | "missing" | "completed" | "current";
 
 function digestTier(notification: NotificationEvent): DigestTier {
   const report = notification.report;
   if (notification.kind === "already_current" || report === undefined) {
     return "current";
   }
-  // 源连不上/转存受阻 is a system fault, never "有更新"; it belongs with 没搜到
+  // 源连不上/转存受阻 is a system fault, never "有更新"; it belongs with 暂未找到
   // so the user sees the actionable block.
-  if (report.status === "no_coverage" || report.status === "failed") {
+  if (report.status === "no_coverage" || report.status === "failed" || report.status === "retrying") {
     return "missing";
   }
+  if (notification.kind === "tracking_completed") {
+    return "completed";
+  }
+  // A replace/wash run that actually swapped files reports status "replaced";
+  // one that only closed plain gaps (status "airing", no replacement) is 新增.
+  if (notification.kind === "wash_done" || notification.kind === "replacement_done") {
+    return report.status === "replaced" ? "replaced" : "added";
+  }
+  // 首次获取（整季/单季）本身就是本轮拿到的东西，即使还留着缺集也算 新增。
+  if (notification.kind === "tracking_initialized" || notification.kind === "series_initialized") {
+    return "added";
+  }
   // 这一轮跑完既没新增、又还留着已播缺集 = 搜了但没搜到。A season that closed
-  // part of its gap has newlyObtained and belongs to 本次有更新.
+  // part of its gap has newlyObtained and belongs to 新增.
   if (report.newlyObtained.length === 0 && report.realMissing.length > 0) {
     return "missing";
   }
-  return "updated";
+  return "added";
 }
 
 /**
  * One consolidated digest for a whole scheduled sweep, so a daily routine
- * pushes a single message instead of one per show. Shows that gained something
- * are grouped first, shows still unfound second, and shows checked with nothing
- * to do collapse into a tail line — within each group the newest run leads.
+ * pushes a single message instead of one per show. Blocks are ordered 新增 →
+ * 洗版/换源 → 暂未找到 → 追完, shows checked with nothing to do collapse into a
+ * tail line — within each group the newest run leads.
  */
 export function formatDailyDigestPushText(
   notifications: NotificationEvent[],
   opts?: { sourceLabelById?: Map<string, string> },
 ): string {
   const withReport = notifications.filter((notification) => notification.report !== undefined);
-  const tiers: Record<DigestTier, NotificationEvent[]> = { updated: [], missing: [], current: [] };
+  const tiers: Record<DigestTier, NotificationEvent[]> = {
+    added: [],
+    replaced: [],
+    missing: [],
+    completed: [],
+    current: [],
+  };
   for (const notification of withReport) {
     tiers[digestTier(notification)].push(notification);
   }
@@ -563,7 +583,12 @@ export function formatDailyDigestPushText(
   // No "每日巡检" header line: the push's title field already carries it, and a
   // repeated heading rendered a duplicate title under it (same fix as the movie
   // notification). The body is just the grouped per-show list.
-  if (tiers.updated.length === 0 && tiers.missing.length === 0) {
+  if (
+    tiers.added.length === 0 &&
+    tiers.replaced.length === 0 &&
+    tiers.missing.length === 0 &&
+    tiers.completed.length === 0
+  ) {
     return `本次巡检无更新，已检查 ${withReport.length} 部追踪剧集。`;
   }
 
@@ -608,8 +633,9 @@ export function formatDailyDigestPushText(
   };
 
   const lines: string[] = [];
-  // Fixed order: 拿到东西的在前, 这一轮搜了没结果的居中, 无事发生的收尾。Within a
-  // group the input order is kept, which is createdAt DESC — newest first.
+  // Fixed order: 今天拿到的东西在前, 洗版/换源与没搜到的居中, 不用再管的追完收尾
+  // (still before the 其余已是最新 summary line). Within a group the input order is
+  // kept, which is createdAt DESC — newest first.
   const pushGroup = (heading: string, items: NotificationEvent[]): void => {
     if (items.length === 0) {
       return;
@@ -625,8 +651,10 @@ export function formatDailyDigestPushText(
       }
     }
   };
-  pushGroup("本次有更新", tiers.updated);
+  pushGroup("新增", tiers.added);
+  pushGroup("洗版/换源", tiers.replaced);
   pushGroup("暂未找到", tiers.missing);
+  pushGroup("追完", tiers.completed);
 
   if (tiers.current.length > 0) {
     // Name the shows checked-with-nothing-to-do, don't just count them.

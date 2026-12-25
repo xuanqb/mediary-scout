@@ -30,13 +30,15 @@ function scheduledNotification(input: {
   realMissing: string[];
   fileCount?: number;
   totalBytes?: number;
+  status?: NotificationReportStatus;
 }): NotificationEvent {
   const status: NotificationReportStatus =
-    input.realMissing.length > 0
+    input.status ??
+    (input.realMissing.length > 0
       ? "partial"
       : input.kind === "tracking_completed"
         ? "complete"
-        : "airing";
+        : "airing");
   return {
     id: `n_${input.titleName}`,
     workflowRunId: `run_${input.titleName}`,
@@ -359,27 +361,64 @@ describe("formatDailyDigestPushText", () => {
     expect(text).toContain("其余已是最新：迷雾追踪");
   });
 
-  it("groups the digest: 本次有更新 → 暂未找到 → 其余已是最新", () => {
+  it("groups the digest: 新增 → 洗版/换源 → 暂未找到 → 追完 → 其余已是最新", () => {
     const text = formatDailyDigestPushText([
       scheduledNotification({ titleName: "现在就出发", seasonLabel: "第 4 季", kind: "episodes_restored", newlyObtained: [], realMissing: ["E17"] }),
       scheduledNotification({ titleName: "罗小黑战记", seasonLabel: "第 1 季", kind: "episodes_restored", newlyObtained: ["E46"], realMissing: [] }),
-      scheduledNotification({ titleName: "诛仙", seasonLabel: "第 1 季", kind: "already_current", newlyObtained: [], realMissing: [] }),
+      scheduledNotification({ titleName: "诛仙", seasonLabel: "第 4 季", kind: "tracking_completed", newlyObtained: [], realMissing: [] }),
+      scheduledNotification({ titleName: "庆余年", seasonLabel: "第 2 季", kind: "wash_done", newlyObtained: [], realMissing: [], status: "replaced" }),
+      scheduledNotification({ titleName: "迷雾追踪", seasonLabel: "第 1 季", kind: "already_current", newlyObtained: [], realMissing: [] }),
     ]);
-    const updatedAt = text.indexOf("【本次有更新】");
+    const addedAt = text.indexOf("【新增】");
+    const replacedAt = text.indexOf("【洗版/换源】");
     const missingAt = text.indexOf("【暂未找到】");
-    expect(updatedAt).toBeGreaterThanOrEqual(0);
-    expect(updatedAt).toBeLessThan(text.indexOf("罗小黑战记"));
-    expect(text.indexOf("罗小黑战记")).toBeLessThan(missingAt);
+    const completedAt = text.indexOf("【追完】");
+    expect(addedAt).toBeGreaterThanOrEqual(0);
+    expect(addedAt).toBeLessThan(text.indexOf("罗小黑战记"));
+    expect(text.indexOf("罗小黑战记")).toBeLessThan(replacedAt);
+    expect(replacedAt).toBeLessThan(text.indexOf("庆余年"));
+    expect(text.indexOf("庆余年")).toBeLessThan(missingAt);
     expect(missingAt).toBeLessThan(text.indexOf("现在就出发"));
-    expect(text.trimEnd().endsWith("其余已是最新：诛仙")).toBe(true);
+    expect(text.indexOf("现在就出发")).toBeLessThan(completedAt);
+    expect(completedAt).toBeLessThan(text.indexOf("诛仙"));
+    expect(text.trimEnd().endsWith("其余已是最新：迷雾追踪")).toBe(true);
   });
 
-  it("keeps a show that both landed and still lacks episodes in 本次有更新", () => {
+  it("puts 追完 at the tail, after every actionable block", () => {
+    const text = formatDailyDigestPushText([
+      scheduledNotification({ titleName: "诛仙", seasonLabel: "第 4 季", kind: "tracking_completed", newlyObtained: [], realMissing: [] }),
+      scheduledNotification({ titleName: "沧元图", seasonLabel: "第 1 季", kind: "episodes_restored", newlyObtained: ["E109"], realMissing: [] }),
+    ]);
+    expect(text.indexOf("【新增】")).toBeLessThan(text.indexOf("沧元图"));
+    expect(text.indexOf("沧元图")).toBeLessThan(text.indexOf("【追完】"));
+    expect(text.indexOf("【追完】")).toBeLessThan(text.indexOf("诛仙"));
+    expect(text).not.toContain("本次有更新");
+  });
+
+  it("keeps a show that both landed and still lacks episodes in 新增", () => {
     const text = formatDailyDigestPushText([
       scheduledNotification({ titleName: "灿烂的她", seasonLabel: "第 2 季", kind: "episodes_restored", newlyObtained: ["E10"], realMissing: ["E05"] }),
     ]);
-    expect(text.indexOf("【本次有更新】")).toBeLessThan(text.indexOf("灿烂的她"));
+    expect(text.indexOf("【新增】")).toBeLessThan(text.indexOf("灿烂的她"));
     expect(text).not.toContain("【暂未找到】");
+  });
+
+  it("groups a replace run that actually swapped files under 洗版/换源, but a gap-only run under 新增", () => {
+    const text = formatDailyDigestPushText([
+      scheduledNotification({ titleName: "黄泉使者", seasonLabel: "第 1 季", kind: "replacement_done", newlyObtained: [], realMissing: [], status: "replaced" }),
+      scheduledNotification({ titleName: "灿烂的她", seasonLabel: "第 2 季", kind: "replacement_done", newlyObtained: ["E10"], realMissing: [] }),
+    ]);
+    expect(text.indexOf("【新增】")).toBeLessThan(text.indexOf("灿烂的她"));
+    expect(text.indexOf("灿烂的她")).toBeLessThan(text.indexOf("【洗版/换源】"));
+    expect(text.indexOf("【洗版/换源】")).toBeLessThan(text.indexOf("黄泉使者"));
+  });
+
+  it("groups a retrying run under 暂未找到", () => {
+    const text = formatDailyDigestPushText([
+      scheduledNotification({ titleName: "达顿牧场", seasonLabel: "第 1 季", kind: "episodes_restored", newlyObtained: [], realMissing: [], status: "retrying" }),
+    ]);
+    expect(text).toContain("【暂未找到】");
+    expect(text).not.toContain("【新增】");
   });
 
   it("reports no updates when nothing changed", () => {
@@ -419,6 +458,7 @@ describe("formatDailyDigestPushText", () => {
       { id: "n_dune", workflowRunId: "run_dune", kind: "movie_init", title: "沙丘", body: "", createdAt: "2026-10-01T22:10:00.000Z", trigger: "scheduled", report },
     ]);
     expect(text).toContain("· 沙丘 — 已获取入库 · ⚠️ 可能无中文字幕(兜底) · 5.2 GB");
+    expect(text).toContain("【新增】\n· 沙丘");
   });
 
   it("a film the patrol still cannot find reads as not found yet", () => {
