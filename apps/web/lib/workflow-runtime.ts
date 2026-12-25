@@ -1003,16 +1003,24 @@ export async function queueSeasonWash(
     return { status: "unsupported", message: frozenDriveMessage(workspace.provider, "获取") };
   }
   const repository = getWorkflowRepository();
+  // 登记前先同步 TMDB：全季播完必须按实时数字判定，不能信可能停在登记时的季行
+  // （刚开播的综艺 TMDB 可能先报 1/1，会让洗版立刻进入待替换并开始搜索）。
+  const sync = tmdbSeasonMetadataSync();
   const registration = await registerSeasonWash({
     tmdbId,
     seasonNumber,
     accountId,
     connectedStorageId: workspace.id,
     repository,
+    ...(sync ? { syncProgress: () => sync({ tmdbId, seasonNumber }) } : {}),
     prepareTarget: async () => {
       const target = await trackingTargetFromCandidateId(`tmdb_tv_${tmdbId}_s${seasonNumber}`);
       if (!target) return null;
-      return { title: target.title, season: { ...target.season, storageDirectoryId: "" } };
+      return {
+        title: target.title,
+        season: { ...target.season, storageDirectoryId: "" },
+        lastAiredDate: target.latestAiredDate,
+      };
     },
   });
   if (
@@ -2584,6 +2592,7 @@ function tmdbSeasonMetadataSync(): SeasonMetadataSync | undefined {
     return {
       latestAiredEpisode: target.season.latestAiredEpisode,
       totalEpisodes: target.season.totalEpisodes,
+      lastAiredDate: target.latestAiredDate,
     };
   };
 }
@@ -2645,6 +2654,7 @@ async function trackingTargetFromCandidateId(
   title: MediaTitle;
   season: TrackedSeason;
   keyword: string;
+  latestAiredDate: string | null;
 } | null> {
   const parsed = parseTvCandidateId(candidateId);
   if (!parsed) {
@@ -2679,6 +2689,7 @@ function targetFromSearchCandidate(
   title: MediaTitle;
   season: TrackedSeason;
   keyword: string;
+  latestAiredDate: string | null;
 } | null {
   const season = candidate.seasons.find((item) => item.seasonNumber === seasonNumber);
   if (!season) {
@@ -2718,6 +2729,7 @@ function targetFromSearchCandidate(
     title,
     season: trackedSeason,
     keyword: candidate.title.trim(), // quality NEVER in the keyword (search-methodology law)
+    latestAiredDate: null,
   };
 }
 

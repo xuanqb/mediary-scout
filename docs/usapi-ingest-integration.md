@@ -4,6 +4,8 @@
 - 日期：2026-12-21
 - 对接双方：巡影（mediary-scout，资源服务方）/ USPAI（媒体自动化系统）
 
+> v1.5 增补：全季播完增加 **1 天冷却期**（最近一集播出日距今天 UTC ≥ 1 天，避开刚开播 TMDB 只报 `1/1` 的误判）；登记洗版前实时同步 TMDB，同步失败按等待登记；巡检同步发现集数增长时 `pending` 退回 `waiting`；洗版目标集以已播集数为上界。接口与状态不变。
+>
 > v1.4 增补：新增 `POST /api/v1/ingest/tasks/{task_id}/cancel` 取消洗版接口（支持 `mode: "auto" | "manual"`）。`auto` 仅允许取消 `stage = "waiting"` 且无已洗版集与无落盘文件的任务，否则返回 `409 WASH_NOT_CANCELLABLE_AUTO`；`manual` 强制复用取消洗版逻辑（保留已换好文件、不删库）。
 >
 > v1.3 增补：终态任务记录保留期从 30 天放宽至 365 天（按 `created_at` 计算，仅在新建任务时惰性清理），`following` 任务不会被清理；手动取消洗版时关联的 `wait_complete` 任务显式转为 `failed` + `SEASON_WASH_CANCELLED`（`retryable=false`，`message="已手动取消洗版"`）。
@@ -85,9 +87,9 @@
 #### 等完结洗版（`wait_complete`）
 
 - 等待全季播完期间该季静止：不搜索、不转存；任务保持 `following`，`message` 给出等待进度（如「等全季播完（已播 X/Y 集）」）。
-- 触发条件为 TMDB 口径全季播完（`latestAiredEpisode ≥ totalEpisodes > 0`）；已全季播完的季登记后立即入队整季获取，无等待期；等待中的季全季播完后由巡检触发整季获取：优先整季包，找不到可逐集；尚无文件的集一并获取。
+- 触发条件为 TMDB 口径全季播完（`latestAiredEpisode ≥ totalEpisodes > 0`，且最近一集播出日距今天 UTC 满 1 天）；登记前实时同步 TMDB，同步失败按等待登记；已全季播完的季登记后立即入队整季获取，无等待期；等待中的季全季播完后由巡检触发整季获取（同步发现集数增长时 `pending` 退回等待）：优先整季包，找不到可逐集；尚无文件的集一并获取。
 - 已存在洗版记录且处于待获取状态（如上次未跑或失败待重试）时，再次登记也会立即入队；该作品已有获取任务运行时保持幂等跳过。
-- 目标集为覆盖范围内、不在 Emby 中的集：已有文件中不在 Emby 的集会被换成新版本（旧文件不删不移，由用户自行清理）；已在 Emby 的集不重取、也不计为洗版目标。
+- 目标集为覆盖范围内、不超过已播集数、不在 Emby 中的集：已有文件中不在 Emby 的集会被换成新版本（旧文件不删不移，由用户自行清理）；已在 Emby 的集不重取、也不计为洗版目标；未播的集不进入搜索。
 - 全部目标集获取/换新完成 → `completed`；服务错误 → `failed`，后续重试同 §8.2。
 - 用户在巡影界面手动取消洗版 → 关联的 `following`（`wait_complete`）任务转为 `failed`，`error.code = SEASON_WASH_CANCELLED`，`error.retryable = false`，`message = "已手动取消洗版"`（不再误判为 `completed`、长期停留在 `following` 或兜底成可重试的 `TEMPORARY_FAILURE`）。
 - **剧集仍不返回 `no_resource`**。

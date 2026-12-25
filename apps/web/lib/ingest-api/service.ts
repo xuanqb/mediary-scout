@@ -420,7 +420,14 @@ async function queueTask(input: {
       accountId: task.accountId,
       connectedStorageId,
       repository: input.repository,
-      prepareTarget: async () => ({ title, season }),
+      prepareTarget: async () => ({ title, season, lastAiredDate: target.latestAiredDate }),
+      // The target above was prepared fresh from TMDB in this request, so an
+      // already-tracked season is judged on the same live numbers (ADR 0004).
+      syncProgress: async () => ({
+        totalEpisodes: target.season.totalEpisodes,
+        latestAiredEpisode: target.season.latestAiredEpisode,
+        lastAiredDate: target.latestAiredDate,
+      }),
     });
     if (registration.status === "blocked") {
       throw new IngestTaskFailure({

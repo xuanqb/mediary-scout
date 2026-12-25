@@ -369,12 +369,20 @@ function PosterCard({ entry, activeStorageId }: { entry: LibraryWallEntry; activ
         <span>
           {/* A movie has no seasons/episodes; reserved ones name the release date.
               Series show 已获取/已播/共 (e.g. 6/6/9) so 6/6 of a 9-ep season no
-              longer reads as "100% complete". */}
-          {entry.type === "movie"
-            ? entry.state === "reserved"
+              longer reads as "100% complete"; the three numbers carry a legend
+              via title/aria-label since the poster wall has no room for it. */}
+          {entry.type === "movie" ? (
+            entry.state === "reserved"
               ? `预定 · ${formatReleaseDate(entry.releaseDate)}上映`
               : entry.year
-            : `${entry.year} · ${entry.seasonCount} 季 · ${entry.obtainedEpisodes}/${entry.totalAiredEpisodes}/${entry.totalEpisodes} 集`}
+          ) : (
+            <span
+              title="已获取 / 已播 / 共"
+              aria-label={`已获取 ${entry.obtainedEpisodes} 集，已播 ${entry.totalAiredEpisodes} 集，共 ${entry.totalEpisodes} 集`}
+            >
+              {`${entry.year} · ${entry.seasonCount} 季 · ${entry.obtainedEpisodes}/${entry.totalAiredEpisodes}/${entry.totalEpisodes} 集`}
+            </span>
+          )}
         </span>
       </span>
     </Link>

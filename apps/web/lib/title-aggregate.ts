@@ -49,6 +49,37 @@ export function seasonBadgeState(season: AggregateSeasonInput): SeasonBadgeState
   return season.status === "active" ? "airing" : "complete";
 }
 
+/**
+ * Reconcile a tracked season's stored progress with its wash record (ADR 0004).
+ * While a season is being washed the wash pass keeps the season row fresh
+ * (进度归属), but a row written before that fix — or one the pass has not
+ * reached yet — can still lag behind the wash record's last TMDB sync. Every
+ * display reads the pair through this helper so the card numbers can never
+ * disagree with the wash badge on the same card.
+ */
+export function reconcileWashProgress(
+  season: { totalEpisodes: number; latestAiredEpisode: number },
+  wash: { totalEpisodes: number; latestAiredEpisode: number } | null | undefined,
+): { totalEpisodes: number; latestAiredEpisode: number } {
+  if (!wash) {
+    return { totalEpisodes: season.totalEpisodes, latestAiredEpisode: season.latestAiredEpisode };
+  }
+  const totalEpisodes = Math.max(season.totalEpisodes, wash.totalEpisodes);
+  const latestAiredEpisode = Math.min(
+    totalEpisodes,
+    Math.max(season.latestAiredEpisode, wash.latestAiredEpisode),
+  );
+  return { totalEpisodes, latestAiredEpisode };
+}
+
+/**
+ * Does this season still have episodes yet to air? `aired < total`; an unknown
+ * total (0) counts as still airing — unknown must not read as finished.
+ */
+export function seasonStillAiring(season: { latestAiredEpisode: number; totalEpisodes: number }): boolean {
+  return season.totalEpisodes <= 0 || season.latestAiredEpisode < season.totalEpisodes;
+}
+
 export type LibraryWallStateValue = "reserved" | "tracking" | "complete" | "partial";
 
 /**
@@ -61,7 +92,7 @@ export type LibraryWallStateValue = "reserved" | "tracking" | "complete" | "part
 export function libraryWallState(input: {
   obtained: number;
   aired: number;
-  anyActive: boolean;
+  anyAiring: boolean;
   unreleased: boolean;
 }): LibraryWallStateValue {
   if (input.unreleased) {
@@ -70,27 +101,29 @@ export function libraryWallState(input: {
   if (input.obtained < input.aired) {
     return "partial";
   }
-  return input.anyActive ? "tracking" : "complete";
+  return input.anyAiring ? "tracking" : "complete";
 }
 
 /**
- * Is the title still releasing new episodes? True when ANY tracked season is
- * active. This is ORTHOGONAL to completeness: a 缺集 (partial) title whose latest
- * season is still airing is both — so the card/detail draw the ⚠️ AND the 追更中
- * badge instead of letting 缺集 swallow the still-updating signal (达顿牧场 vs
- * 斗破苍穹). A finished title (no active season) is not airing.
+ * Is the title still releasing new episodes? True when ANY tracked season still
+ * has unaired episodes (see seasonStillAiring) — a fully aired season with gaps
+ * (e.g. one being washed) is 缺集 but NOT 追更中. This is ORTHOGONAL to
+ * completeness: a 缺集 (partial) title whose latest season is still airing is
+ * both — so the card/detail draw the ⚠️ AND the 追更中 badge instead of letting
+ * 缺集 swallow the still-updating signal (达顿牧场 vs 斗破苍穹). A finished title
+ * (no unaired episodes) is not airing.
  */
 export function aggregateAiring(seasons: AggregateSeasonInput[]): boolean {
-  return seasons.some((season) => season.tracked && season.status === "active");
+  return seasons.some((season) => season.tracked && seasonStillAiring(season));
 }
 
 /**
  * The poster-wall counterpart of {@link aggregateAiring}, fed the already-reduced
- * `anyActive`. A reserved (unreleased) movie is never "airing" — it simply hasn't
+ * `anyAiring`. A reserved (unreleased) movie is never "airing" — it simply hasn't
  * come out — so the dual badge can't appear on it.
  */
-export function libraryWallAiring(input: { anyActive: boolean; unreleased: boolean }): boolean {
-  return input.anyActive && !input.unreleased;
+export function libraryWallAiring(input: { anyAiring: boolean; unreleased: boolean }): boolean {
+  return input.anyAiring && !input.unreleased;
 }
 
 export function aggregateStateFromSeasons(seasons: AggregateSeasonInput[]): TitleAggregateState {

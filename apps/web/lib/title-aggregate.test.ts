@@ -4,7 +4,9 @@ import {
   aggregateStateFromSeasons,
   libraryWallAiring,
   libraryWallState,
+  reconcileWashProgress,
   seasonBadgeState,
+  seasonStillAiring,
   type AggregateSeasonInput,
 } from "./title-aggregate";
 
@@ -79,14 +81,20 @@ describe("aggregateStateFromSeasons", () => {
 });
 
 describe("aggregateAiring (orthogonal to completeness)", () => {
-  it("true when any tracked season is still active, even while the title is 缺集", () => {
-    // 斗破苍穹: S01 complete, S05 active but behind → partial AND airing.
+  it("true when any tracked season still has unaired episodes, even while the title is 缺集", () => {
+    // 斗破苍穹: S01 complete, S05 still airing but behind → partial AND airing.
     const seasons = [
       season({ status: "completed", obtainedCount: 13 }),
       season({ status: "active", obtainedCount: 100, latestAiredEpisode: 203, totalEpisodes: 999 }),
     ];
     expect(aggregateStateFromSeasons(seasons)).toBe("partial");
     expect(aggregateAiring(seasons)).toBe(true);
+  });
+
+  it("false for a fully aired season with gaps (e.g. 洗版待替换) — 缺集 is not 追更中", () => {
+    const seasons = [season({ status: "active", obtainedCount: 8, latestAiredEpisode: 22, totalEpisodes: 22 })];
+    expect(aggregateStateFromSeasons(seasons)).toBe("partial");
+    expect(aggregateAiring(seasons)).toBe(false);
   });
 
   it("false when no tracked season is active (all completed)", () => {
@@ -98,17 +106,54 @@ describe("aggregateAiring (orthogonal to completeness)", () => {
   });
 });
 
+describe("seasonStillAiring", () => {
+  it("true while aired < total, false once every episode aired", () => {
+    expect(seasonStillAiring({ latestAiredEpisode: 6, totalEpisodes: 18 })).toBe(true);
+    expect(seasonStillAiring({ latestAiredEpisode: 18, totalEpisodes: 18 })).toBe(false);
+  });
+
+  it("an unknown total (0) counts as still airing — unknown must not read as finished", () => {
+    expect(seasonStillAiring({ latestAiredEpisode: 0, totalEpisodes: 0 })).toBe(true);
+  });
+});
+
+describe("reconcileWashProgress", () => {
+  it("returns the season row untouched without a wash record", () => {
+    expect(reconcileWashProgress({ totalEpisodes: 8, latestAiredEpisode: 5 }, null)).toEqual({
+      totalEpisodes: 8,
+      latestAiredEpisode: 5,
+    });
+  });
+
+  it("takes the fresher wash progress and caps aired at the total", () => {
+    // 明日乐园: stale row 1/1, wash synced 6/18.
+    expect(
+      reconcileWashProgress(
+        { totalEpisodes: 1, latestAiredEpisode: 1 },
+        { totalEpisodes: 18, latestAiredEpisode: 6 },
+      ),
+    ).toEqual({ totalEpisodes: 18, latestAiredEpisode: 6 });
+    // Never lets aired overshoot total when the row is ahead of the wash.
+    expect(
+      reconcileWashProgress(
+        { totalEpisodes: 8, latestAiredEpisode: 8 },
+        { totalEpisodes: 8, latestAiredEpisode: 12 },
+      ),
+    ).toEqual({ totalEpisodes: 8, latestAiredEpisode: 8 });
+  });
+});
+
 describe("libraryWallAiring (orthogonal to completeness)", () => {
-  it("true when released with an active season — pairs with partial for the dual badge", () => {
-    expect(libraryWallAiring({ anyActive: true, unreleased: false })).toBe(true);
+  it("true when released with an airing season — pairs with partial for the dual badge", () => {
+    expect(libraryWallAiring({ anyAiring: true, unreleased: false })).toBe(true);
   });
 
-  it("false for an unreleased (reserved) title even if flagged active", () => {
-    expect(libraryWallAiring({ anyActive: true, unreleased: true })).toBe(false);
+  it("false for an unreleased (reserved) title even if flagged airing", () => {
+    expect(libraryWallAiring({ anyAiring: true, unreleased: true })).toBe(false);
   });
 
-  it("false when nothing is active", () => {
-    expect(libraryWallAiring({ anyActive: false, unreleased: false })).toBe(false);
+  it("false when nothing is airing", () => {
+    expect(libraryWallAiring({ anyAiring: false, unreleased: false })).toBe(false);
   });
 });
 
@@ -175,25 +220,25 @@ describe("libraryWallState", () => {
   it("reserved when the title is unreleased — even though its movie anchor reads aired=1/obtained=0", () => {
     // 复仇者联盟5: future releaseDate, anchor aired=1 but unobtained. Without the
     // unreleased gate this falls into 'partial' (有缺集 ⚠️), the bug we're fixing.
-    expect(libraryWallState({ obtained: 0, aired: 1, anyActive: false, unreleased: true })).toBe(
+    expect(libraryWallState({ obtained: 0, aired: 1, anyAiring: false, unreleased: true })).toBe(
       "reserved",
     );
   });
 
   it("partial when released and obtained is behind aired", () => {
-    expect(libraryWallState({ obtained: 4, aired: 6, anyActive: true, unreleased: false })).toBe(
+    expect(libraryWallState({ obtained: 4, aired: 6, anyAiring: true, unreleased: false })).toBe(
       "partial",
     );
   });
 
-  it("tracking when caught up but an active season remains", () => {
-    expect(libraryWallState({ obtained: 6, aired: 6, anyActive: true, unreleased: false })).toBe(
+  it("tracking when caught up but a season is still airing", () => {
+    expect(libraryWallState({ obtained: 6, aired: 6, anyAiring: true, unreleased: false })).toBe(
       "tracking",
     );
   });
 
-  it("complete when caught up and nothing active (e.g. an acquired movie)", () => {
-    expect(libraryWallState({ obtained: 1, aired: 1, anyActive: false, unreleased: false })).toBe(
+  it("complete when caught up and nothing is airing (e.g. an acquired movie)", () => {
+    expect(libraryWallState({ obtained: 1, aired: 1, anyAiring: false, unreleased: false })).toBe(
       "complete",
     );
   });

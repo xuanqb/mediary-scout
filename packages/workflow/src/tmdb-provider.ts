@@ -238,6 +238,8 @@ export interface PreparedTrackingTarget {
   title: MediaTitle;
   season: TrackedSeason;
   keyword: string;
+  /** Air date (YYYY-MM-DD, UTC) of the latest aired episode, or null when unknown. */
+  latestAiredDate: string | null;
 }
 
 interface TmdbTvDetails {
@@ -493,12 +495,14 @@ export async function prepareTrackingTarget(input: TvTrackingTargetInput): Promi
   const titleId = `tmdb_tv_${details.id}`;
   const title = normalizeTitle(details.name);
   const totalEpisodes = totalEpisodesForSeason(details, seasonDetails, input.seasonNumber);
+  const now = input.now ?? new Date();
   const latestAiredEpisode = latestAiredEpisodeForSeason(
     details,
     seasonDetails,
     input.seasonNumber,
-    input.now ?? new Date(),
+    now,
   );
+  const latestAiredDate = latestAiredDateForSeason(seasonDetails, now);
   const latestAiredSource: LatestAiredSource = "metadata";
   // A start episode past the season's end is meaningless; clamp to the known
   // count so the stored subscription range is always valid.
@@ -545,6 +549,7 @@ export async function prepareTrackingTarget(input: TvTrackingTargetInput): Promi
     // filters out title matches and drifts to same-quality wrong works. Quality
     // is post-recall selection guidance (getQualityGuidance), not a search term.
     keyword: title,
+    latestAiredDate,
   };
 }
 
@@ -1049,6 +1054,21 @@ function latestAiredEpisodeForSeason(
     return Math.max(lastEpisode.episode_number, scheduledAired);
   }
   return scheduledAired;
+}
+
+/** Air date (YYYY-MM-DD, UTC) of the most recent episode that has actually aired,
+ *  or null when no aired episode carries a date. Feeds the 全季播完 cooldown: a
+ *  season whose last aired episode is still fresh may just be under-reported by
+ *  TMDB (season-wash.ts isSeasonFullyAired). */
+function latestAiredDateForSeason(seasonDetails: TmdbSeasonDetails, now: Date): string | null {
+  const utcToday = now.toISOString().slice(0, 10);
+  let latest: string | null = null;
+  for (const episode of seasonDetails.episodes ?? []) {
+    const airDate = episode.air_date;
+    if (typeof airDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(airDate) || airDate > utcToday) continue;
+    if (latest === null || airDate > latest) latest = airDate;
+  }
+  return latest;
 }
 
 function normalizeTitle(value: string): string {

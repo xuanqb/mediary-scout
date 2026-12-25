@@ -96,6 +96,7 @@ describe("TmdbMetadataProvider", () => {
         latestAiredSource: "metadata",
       },
       keyword: "翘楚",
+      latestAiredDate: "2026-06-14",
     });
   });
 
@@ -572,6 +573,8 @@ describe("TmdbMetadataProvider", () => {
 
     expect(target.season.latestAiredEpisode).toBe(1);
     expect(target.season.totalEpisodes).toBe(12);
+    // Future-dated episodes are excluded: the latest aired one is the premiere.
+    expect(target.latestAiredDate).toBe("2026-10-01");
   });
 
   it("uses the UTC calendar date at the day boundary", async () => {
@@ -617,7 +620,9 @@ describe("TmdbMetadataProvider", () => {
     });
 
     expect(beforeMidnight.season.latestAiredEpisode).toBe(0);
+    expect(beforeMidnight.latestAiredDate).toBeNull();
     expect(atMidnight.season.latestAiredEpisode).toBe(1);
+    expect(atMidnight.latestAiredDate).toBe("2026-10-02");
   });
 
   it("counts a scheduled episode whose air date has arrived even when last_episode_to_air lags", async () => {

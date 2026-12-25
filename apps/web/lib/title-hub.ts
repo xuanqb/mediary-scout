@@ -25,6 +25,8 @@ import {
   aggregateStateFromSeasons,
   libraryWallAiring,
   libraryWallState,
+  reconcileWashProgress,
+  seasonStillAiring,
   type LibraryWallStateValue,
   type TitleAggregateState,
 } from "./title-aggregate";
@@ -330,11 +332,7 @@ export async function getTitleHubView(tmdbId: number, storageId?: string): Promi
         });
         return driveBadges.length > 0 ? { ...ep, driveBadges } : ep;
       });
-      const totalEpisodes = Math.max(tracked.season.totalEpisodes, wash?.totalEpisodes ?? 0);
-      const latestAiredEpisode = Math.min(
-        totalEpisodes,
-        Math.max(tracked.season.latestAiredEpisode, wash?.latestAiredEpisode ?? 0),
-      );
+      const { totalEpisodes, latestAiredEpisode } = reconcileWashProgress(tracked.season, wash);
       const startEpisode = seasonStartEpisode(tracked.season);
       const airedCount = seasonAiredInScope({ ...tracked.season, totalEpisodes, latestAiredEpisode });
       // view.obtainedCount is already restricted to the subscription range.
@@ -360,8 +358,8 @@ export async function getTitleHubView(tmdbId: number, storageId?: string): Promi
           ? {
               stage: wash.stage,
               washedCount: wash.washedEpisodes.length,
-              totalEpisodes: wash.totalEpisodes,
-              latestAiredEpisode: wash.latestAiredEpisode,
+              totalEpisodes,
+              latestAiredEpisode,
             }
           : null,
       });
@@ -691,7 +689,7 @@ export async function getLibraryWall(storageId?: string): Promise<LibraryWallEnt
     let covered = 0;
     let aired = 0;
     let total = 0;
-    let anyActive = false;
+    let anyAiring = false;
     // Group by seasonNumber so a season split across multiple drives is counted once,
     // with its obtained episodes unioned across drives.
     const bySeasonNum = new Map<number, typeof titleStates>();
@@ -704,11 +702,19 @@ export async function getLibraryWall(storageId?: string): Promise<LibraryWallEnt
       const primary = seasonStates.reduce((best, cur) =>
         cur.season.latestAiredEpisode > best.season.latestAiredEpisode ? cur : best,
       );
+      // A washing season's row can still lag behind its wash record (ADR 0004):
+      // read the pair through the shared helper so the card numbers can never
+      // disagree with the wash badge on the same card.
+      const wash = seasonStates
+        .map((s) => washBySeasonId.get(s.season.id))
+        .find((w) => w !== undefined);
+      const reconciled = reconcileWashProgress(primary.season, wash);
+      const season = { ...primary.season, ...reconciled };
       // Count only the subscription range: a 从第 N 集起 season's earlier
       // episodes are not progress and must not read as 有缺集.
-      const startEpisode = seasonStartEpisode(primary.season);
-      const seasonAired = seasonAiredInScope(primary.season);
-      const seasonTotal = seasonEpisodesInScope(primary.season);
+      const startEpisode = seasonStartEpisode(season);
+      const seasonAired = seasonAiredInScope(season);
+      const seasonTotal = seasonEpisodesInScope(season);
       aired += seasonAired;
       total += seasonTotal;
       const obtainedCodes = new Set<string>();
@@ -724,12 +730,10 @@ export async function getLibraryWall(storageId?: string): Promise<LibraryWallEnt
       const seasonCovered = new Set([...obtainedCodes, ...embyOnlyCodes]).size;
       obtained += seasonObtained;
       covered += seasonCovered;
-      const allAiredCovered =
-        seasonTotal > 0 &&
-        primary.season.latestAiredEpisode >= primary.season.totalEpisodes &&
-        seasonCovered >= seasonAired;
-      if (!allAiredCovered && seasonStates.some((s) => s.season.status === "active")) {
-        anyActive = true;
+      // 追更中 means there are still unaired episodes — a fully aired season
+      // with gaps (e.g. one being washed) is 有缺集 but not 追更中.
+      if (seasonStillAiring(reconciled)) {
+        anyAiring = true;
       }
     }
     // 最近入库优先: the newest obtained-episode stamp across this title's seasons.
@@ -749,8 +753,9 @@ export async function getLibraryWall(storageId?: string): Promise<LibraryWallEnt
         const wash = washBySeasonId.get(s.season.id);
         if (!wash) continue;
         washStage = washStage === "pending" || wash.stage === "pending" ? "pending" : "waiting";
-        washLatestAired = Math.max(washLatestAired, wash.latestAiredEpisode);
-        washTotalEpisodes = Math.max(washTotalEpisodes, wash.totalEpisodes);
+        const reconciled = reconcileWashProgress(s.season, wash);
+        washLatestAired = Math.max(washLatestAired, reconciled.latestAiredEpisode);
+        washTotalEpisodes = Math.max(washTotalEpisodes, reconciled.totalEpisodes);
       }
     }
     // An unreleased movie is 预定 (reserved), not 有缺集 — its anchor reads aired=1
@@ -768,8 +773,8 @@ export async function getLibraryWall(storageId?: string): Promise<LibraryWallEnt
       totalAiredEpisodes: aired,
       totalEpisodes: total,
       releaseDate: title.releaseDate ?? null,
-      state: libraryWallState({ obtained: covered, aired, anyActive, unreleased }),
-      airing: libraryWallAiring({ anyActive, unreleased }),
+      state: libraryWallState({ obtained: covered, aired, anyAiring, unreleased }),
+      airing: libraryWallAiring({ anyAiring, unreleased }),
       washing: washStage !== null,
       washStage,
       ...(washStage === null ? {} : { washLatestAired, washTotalEpisodes }),

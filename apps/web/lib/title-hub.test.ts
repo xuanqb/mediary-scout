@@ -353,3 +353,97 @@ describe("getDetailView — the card's type hint owns the TMDB namespace", () =>
     expect(await hub.getDetailView(137726)).toMatchObject({ kind: "movie", title: "出发" });
   });
 });
+
+describe("getLibraryWall — wash progress reconciliation", () => {
+  let repo: InMemoryWorkflowRepository;
+  let hub: typeof import("./title-hub");
+
+  beforeEach(async () => {
+    repo = new InMemoryWorkflowRepository();
+    vi.resetModules();
+    vi.doMock("./workflow-runtime", async () => {
+      const actual = await vi.importActual<typeof import("./workflow-runtime")>("./workflow-runtime");
+      return { ...actual, getWorkflowRepository: () => repo, getActiveWorkspaceScope: async () => scope };
+    });
+    hub = await import("./title-hub");
+  }, 30_000);
+
+  async function seedWashingSeason(t: MediaTitle, row: { total: number; latest: number }, wash: { total: number; latest: number; stage: "waiting" | "pending" }) {
+    const s: TrackedSeason = {
+      ...season(t, 1),
+      status: "active",
+      totalEpisodes: row.total,
+      latestAiredEpisode: row.latest,
+    };
+    await repo.saveWorkflowRunSnapshot({
+      ...scope,
+      title: t,
+      season: s,
+      workflowRun: {
+        id: `seed_${t.tmdbId}`,
+        kind: "type2_init",
+        status: "succeeded",
+        trackedSeasonId: s.id,
+        startedAt: NOW,
+        finishedAt: NOW,
+        auditEvents: [],
+      },
+      episodes: createEpisodeStates({
+        trackedSeasonId: s.id,
+        seasonNumber: 1,
+        totalEpisodes: row.total,
+        latestAiredEpisode: row.latest,
+      }).map((ep, index) => ({ ...ep, obtained: index === 0 })),
+      resourceSnapshots: [],
+      decisions: [],
+      transferAttempts: [],
+      notifications: [],
+    });
+    await repo.createSeasonWash({
+      accountId: scope.accountId,
+      drive: scope.connectedStorageId,
+      titleKey: t.id,
+      trackedSeasonId: s.id,
+      seasonNumber: 1,
+      totalEpisodes: wash.total,
+      latestAiredEpisode: wash.latest,
+      stage: wash.stage,
+      now: NOW,
+    });
+  }
+
+  it("a still-airing washing season shows the fresher wash numbers on the card", async () => {
+    const t = title(88, "Washing Show");
+    await seedWashingSeason(t, { total: 1, latest: 1 }, { total: 18, latest: 6, stage: "waiting" });
+
+    const [entry] = await hub.getLibraryWall();
+
+    expect(entry).toMatchObject({
+      tmdbId: 88,
+      totalAiredEpisodes: 6,
+      totalEpisodes: 18,
+      washing: true,
+      washStage: "waiting",
+      washLatestAired: 6,
+      washTotalEpisodes: 18,
+      airing: true,
+    });
+  });
+
+  it("a fully aired washing season with gaps is 有缺集, not 追更中", async () => {
+    const t = title(89, "Finished Washing");
+    await seedWashingSeason(t, { total: 2, latest: 2 }, { total: 18, latest: 18, stage: "pending" });
+
+    const [entry] = await hub.getLibraryWall();
+
+    expect(entry).toMatchObject({
+      tmdbId: 89,
+      totalAiredEpisodes: 18,
+      totalEpisodes: 18,
+      washing: true,
+      washStage: "pending",
+      state: "partial",
+      airing: false,
+    });
+  });
+});

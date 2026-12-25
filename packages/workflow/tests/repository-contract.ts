@@ -1927,6 +1927,151 @@ export function runRepositoryContract(name: string, harness: RepoHarness): void 
           }),
         ).toHaveLength(0);
       });
+
+      it("updateTrackedSeasonProgress refreshes the season row and episode bucket in place", async () => {
+        const repo = await fresh();
+        const scope = { accountId: "acct_default", connectedStorageId: "cs_default" };
+        const trackedAt = "2026-01-01T00:00:00.000Z";
+        const lastObtainedAt = "2026-01-02T00:00:00.000Z";
+        const snap = trackedSnapshot({ key: "prog" });
+        await repo.saveWorkflowRunSnapshot({
+          ...snap,
+          season: { ...snap.season, trackedAt, lastObtainedAt },
+        });
+        const before = await repo.getTrackedSeasonState("season_prog", scope);
+        expect(before?.season.totalEpisodes).toBe(2);
+        expect(before?.season.latestAiredEpisode).toBe(1);
+        expect(before?.season.trackedAt).toBe(trackedAt);
+        const baselineLastObtainedAt = before?.season.lastObtainedAt;
+        expect(baselineLastObtainedAt).toBeDefined();
+
+        const episode = (number: number, obtained: boolean) => ({
+          trackedSeasonId: "season_prog",
+          episodeCode: `S01E${String(number).padStart(2, "0")}`,
+          airDate: null,
+          title: `Episode ${number}`,
+          airStatus: obtained ? ("aired" as const) : ("unaired" as const),
+          obtained,
+          metadataStatus: "confirmed" as const,
+          verifiedFileIds: obtained ? [`file_${number}`] : [],
+        });
+        const updatedEpisodes = [1, 2, 3, 4, 5, 6].map((number) => episode(number, number === 1));
+        await repo.updateTrackedSeasonProgress({
+          ...scope,
+          season: { ...snap.season, totalEpisodes: 18, latestAiredEpisode: 6 },
+          episodes: updatedEpisodes,
+        });
+
+        const after = await repo.getTrackedSeasonState("season_prog", scope);
+        expect(after?.season.totalEpisodes).toBe(18);
+        expect(after?.season.latestAiredEpisode).toBe(6);
+        // Recency stamps survive a progress-only write whose obtained set did not grow.
+        expect(after?.season.trackedAt).toBe(trackedAt);
+        expect(after?.season.lastObtainedAt).toBe(baselineLastObtainedAt);
+        // Episode bucket is replaced with the fresh list; S01E01 stays obtained.
+        expect(after?.episodes.map((item) => item.episodeCode)).toEqual([
+          "S01E01",
+          "S01E02",
+          "S01E03",
+          "S01E04",
+          "S01E05",
+          "S01E06",
+        ]);
+        expect(after?.episodes.find((item) => item.episodeCode === "S01E01")?.obtained).toBe(true);
+        expect(
+          (await repo.listEpisodeStates("season_prog", scope)).map((item) => item.episodeCode),
+        ).toEqual(["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06"]);
+
+        // Growing the obtained set moves lastObtainedAt but keeps trackedAt.
+        await repo.updateTrackedSeasonProgress({
+          ...scope,
+          season: { ...after!.season },
+          episodes: updatedEpisodes.map((item) =>
+            item.episodeCode === "S01E02" ? { ...item, obtained: true } : item,
+          ),
+        });
+        const grown = await repo.getTrackedSeasonState("season_prog", scope);
+        expect(grown?.season.trackedAt).toBe(trackedAt);
+        expect(grown?.season.lastObtainedAt).toBeDefined();
+        // Both writes can land in the same millisecond, so assert monotonicity.
+        expect((grown?.season.lastObtainedAt ?? "") >= (baselineLastObtainedAt ?? "")).toBe(true);
+        expect(grown?.episodes.find((item) => item.episodeCode === "S01E02")?.obtained).toBe(true);
+      });
+
+      it("updateTrackedSeasonProgress is a no-op for an untracked season or another drive", async () => {
+        const repo = await fresh();
+        const snap = trackedSnapshot({ key: "noop" });
+        await repo.saveWorkflowRunSnapshot(snap);
+        const changedSeason = { ...snap.season, totalEpisodes: 18, latestAiredEpisode: 6 };
+        // Wrong drive → nothing changes on the real drive, nothing is created on the wrong one.
+        await repo.updateTrackedSeasonProgress({
+          accountId: "acct_default",
+          connectedStorageId: "cs_other",
+          season: changedSeason,
+          episodes: [],
+        });
+        expect(
+          (await repo.getTrackedSeasonState("season_noop", {
+            accountId: "acct_default",
+            connectedStorageId: "cs_default",
+          }))?.season.totalEpisodes,
+        ).toBe(2);
+        expect(
+          await repo.getTrackedSeasonState("season_noop", {
+            accountId: "acct_default",
+            connectedStorageId: "cs_other",
+          }),
+        ).toBeNull();
+        // Unknown season → no row and no episode bucket appear.
+        await repo.updateTrackedSeasonProgress({
+          accountId: "acct_default",
+          connectedStorageId: "cs_default",
+          season: { ...changedSeason, id: "season_missing" },
+          episodes: [],
+        });
+        expect(
+          await repo.getTrackedSeasonState("season_missing", {
+            accountId: "acct_default",
+            connectedStorageId: "cs_default",
+          }),
+        ).toBeNull();
+        expect(
+          (await repo.listTrackedSeasonStates({
+            accountId: "acct_default",
+            connectedStorageId: "cs_default",
+          })).map((state) => state.season.id),
+        ).toEqual(["season_noop"]);
+      });
+
+      it("updateTrackedSeasonProgress handles an unscoped (null storage) season", async () => {
+        const repo = await fresh();
+        const snap = trackedSnapshot({ key: "unscoped" });
+        await repo.saveWorkflowRunSnapshot({ ...snap, connectedStorageId: null });
+        await repo.updateTrackedSeasonProgress({
+          accountId: "acct_default",
+          connectedStorageId: null,
+          season: { ...snap.season, totalEpisodes: 18, latestAiredEpisode: 6 },
+          episodes: [
+            {
+              trackedSeasonId: "season_unscoped",
+              episodeCode: "S01E01",
+              airDate: null,
+              title: "Episode 1",
+              airStatus: "aired",
+              obtained: true,
+              metadataStatus: "confirmed",
+              verifiedFileIds: ["file_1"],
+            },
+          ],
+        });
+        const state = await repo.getTrackedSeasonState("season_unscoped", {
+          accountId: "acct_default",
+          connectedStorageId: null,
+        });
+        expect(state?.season.totalEpisodes).toBe(18);
+        expect(state?.season.latestAiredEpisode).toBe(6);
+        expect(state?.episodes.map((item) => item.episodeCode)).toEqual(["S01E01"]);
+      });
     });
 
     describe("agent_steps + progress", () => {

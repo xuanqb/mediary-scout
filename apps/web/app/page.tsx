@@ -26,8 +26,10 @@ import {
   seasonEpisodesInScope,
   seasonStartEpisode,
   showHref,
+  userMessageDrive,
 } from "@media-track/workflow";
-import type { SearchCandidateCard, TrackedSeasonState } from "@media-track/workflow";
+import type { SearchCandidateCard, SeasonWash, TrackedSeasonState } from "@media-track/workflow";
+import { reconcileWashProgress } from "../lib/title-aggregate";
 
 /** Workspace base path: "/" is the account's primary drive, "/w/<id>" a
  *  specific drive. Library links must route within the current workspace —
@@ -162,6 +164,14 @@ async function SearchResults({
     list.push(state);
     trackedByTmdbId.set(state.title.tmdbId, list);
   }
+  // A washing season's summary must read the same reconciled progress as the
+  // library card / detail page (ADR 0004 进度归属).
+  const washDriveFilter = scope.connectedStorageId === null ? null : userMessageDrive(scope.connectedStorageId);
+  const washBySeasonId = new Map<string, SeasonWash>(
+    (await repository.listSeasonWashes())
+      .filter((wash) => wash.accountId === scope.accountId && (washDriveFilter === null || wash.drive === washDriveFilter))
+      .map((wash) => [wash.trackedSeasonId, wash] as const),
+  );
 
   // Search results auto-update like the library: while ANY acquisition is in
   // flight, mount the poller so the card flips 已请求 → 已获取 the moment the run
@@ -232,6 +242,7 @@ async function SearchResults({
                       ? trackedSummaryLabel(
                           trackedByTmdbId.get(candidate.tmdbId) ?? [],
                           candidate.seasonNumbers.length,
+                          washBySeasonId,
                         )
                       : null
                   }
@@ -270,7 +281,11 @@ async function SearchResults({
  * `seasonNumber` so the obtained episode set is unioned and each season number
  * appears at most once in the summary label.
  */
-function trackedSummaryLabel(states: TrackedSeasonState[], totalSeasonCount: number): string | null {
+function trackedSummaryLabel(
+  states: TrackedSeasonState[],
+  totalSeasonCount: number,
+  washBySeasonId?: ReadonlyMap<string, SeasonWash>,
+): string | null {
   if (states.length === 0) {
     return null;
   }
@@ -296,12 +311,14 @@ function trackedSummaryLabel(states: TrackedSeasonState[], totalSeasonCount: num
         }
       }
     }
-    const totalEpisodes = primary.season.totalEpisodes;
-    const latestAired = primary.season.latestAiredEpisode;
+    const wash = group.map((s) => washBySeasonId?.get(s.season.id)).find((w) => w !== undefined);
+    const season = { ...primary.season, ...reconcileWashProgress(primary.season, wash) };
+    const totalEpisodes = season.totalEpisodes;
+    const latestAired = season.latestAiredEpisode;
     // Completeness is judged INSIDE the subscription range: a 从第 N 集起 season
     // never has to contain E01..E(N-1).
-    const inScopeTotal = seasonEpisodesInScope(primary.season);
-    const airedCount = seasonAiredInScope(primary.season);
+    const inScopeTotal = seasonEpisodesInScope(season);
+    const airedCount = seasonAiredInScope(season);
     const allCompleted =
       group.every((s) => s.season.status === "completed") ||
       (inScopeTotal > 0 && latestAired >= totalEpisodes && obtainedCodes.size >= airedCount);

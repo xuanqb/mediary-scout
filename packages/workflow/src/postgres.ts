@@ -1298,6 +1298,43 @@ export class PostgresWorkflowRepository implements WorkflowRepository {
     return episodes.sort((a, b) => episodeNumberFromCode(a.episodeCode) - episodeNumberFromCode(b.episodeCode));
   }
 
+  async updateTrackedSeasonProgress(input: {
+    accountId: string;
+    connectedStorageId: string | null;
+    season: TrackedSeason;
+    episodes: EpisodeState[];
+  }): Promise<void> {
+    const connectedStorageId = input.connectedStorageId ?? UNSCOPED_STORAGE;
+    await this.withTransaction(async (client) => {
+      const previousSeason = await this.selectOne<TrackedSeason>(
+        client,
+        "SELECT payload FROM tracked_seasons WHERE id = $1 AND connected_storage_id = $2 FOR UPDATE",
+        [input.season.id, connectedStorageId],
+      );
+      if (!previousSeason) {
+        return;
+      }
+      const season = stampTrackedSeason({
+        season: input.season,
+        previousSeason,
+        previousEpisodes: await this.selectEpisodeStates(client, input.season.id, connectedStorageId),
+        episodes: input.episodes,
+        now: new Date().toISOString(),
+      });
+      await this.upsertTrackedSeason(client, season, input.accountId, connectedStorageId);
+      await client.query(
+        "DELETE FROM episode_states WHERE tracked_season_id = $1 AND connected_storage_id = $2",
+        [input.season.id, connectedStorageId],
+      );
+      for (const episode of input.episodes) {
+        await client.query(
+          "INSERT INTO episode_states (tracked_season_id, connected_storage_id, episode_code, payload) VALUES ($1, $2, $3, $4::jsonb)",
+          [input.season.id, connectedStorageId, episode.episodeCode, json(episode)],
+        );
+      }
+    });
+  }
+
   async listNotifications(input?: {
     limit?: number;
     accountId?: string;

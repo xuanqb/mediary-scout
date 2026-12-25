@@ -27,6 +27,57 @@ describe("season wash helpers", () => {
     expect(isSeasonFullyAired({ totalEpisodes: 0, latestAiredEpisode: 0 })).toBe(false);
   });
 
+  it("全季播完 waits out the cooldown after the last episode's air date", () => {
+    const base = { totalEpisodes: 12, latestAiredEpisode: 12, today: "2026-12-17" };
+    // Aired today: TMDB may still be filling the episode list (e.g. a premiere reporting 1/1).
+    expect(isSeasonFullyAired({ ...base, lastAiredDate: "2026-12-17" })).toBe(false);
+    // Aired yesterday or earlier: cooldown passed.
+    expect(isSeasonFullyAired({ ...base, lastAiredDate: "2026-12-16" })).toBe(true);
+    expect(isSeasonFullyAired({ ...base, lastAiredDate: "2026-12-10" })).toBe(true);
+    // Not fully aired is false regardless of how old the last episode is.
+    expect(
+      isSeasonFullyAired({ totalEpisodes: 12, latestAiredEpisode: 11, lastAiredDate: "2026-12-01", today: "2026-12-17" }),
+    ).toBe(false);
+    // Unknown air date / missing today fall back to the plain aired-vs-total test.
+    expect(isSeasonFullyAired({ ...base, lastAiredDate: null })).toBe(true);
+    expect(isSeasonFullyAired({ ...base })).toBe(true);
+    expect(isSeasonFullyAired({ totalEpisodes: 12, latestAiredEpisode: 12, lastAiredDate: "2026-12-17" })).toBe(true);
+  });
+
+  it("target episodes are capped at the latest aired episode", () => {
+    const s = season({ totalEpisodes: 18, latestAiredEpisode: 6 });
+    const episodes = createEpisodeStates({
+      trackedSeasonId: s.id,
+      seasonNumber: 1,
+      totalEpisodes: 18,
+      latestAiredEpisode: 6,
+    });
+    expect(seasonWashTargetEpisodes({ season: s, episodes, washedEpisodes: [] })).toEqual([
+      "S01E01",
+      "S01E02",
+      "S01E03",
+      "S01E04",
+      "S01E05",
+      "S01E06",
+    ]);
+    // Nothing aired yet → nothing to search.
+    expect(
+      seasonWashTargetEpisodes({
+        season: { ...s, latestAiredEpisode: 0 },
+        episodes,
+        washedEpisodes: [],
+      }),
+    ).toEqual([]);
+    // latestAired beyond total is clamped to total.
+    expect(
+      seasonWashTargetEpisodes({
+        season: { ...s, totalEpisodes: 2, latestAiredEpisode: 6 },
+        episodes,
+        washedEpisodes: [],
+      }),
+    ).toEqual(["S01E01", "S01E02"]);
+  });
+
   it("target episodes exclude already-washed, Emby-only episodes and out-of-scope start", () => {
     const s = season({ totalEpisodes: 4, startEpisode: 2 });
     const episodes = createEpisodeStates({

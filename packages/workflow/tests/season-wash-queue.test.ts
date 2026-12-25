@@ -60,6 +60,100 @@ const washKey = (trackedSeasonId: string) => ({
   trackedSeasonId,
 });
 
+describe("registerSeasonWash — tracked season judges on live TMDB progress", () => {
+  async function seedTracked(repository: InMemoryWorkflowRepository, season: TrackedSeason) {
+    const result = await queueTrackingInitialization({
+      title: tvTitle,
+      season,
+      keyword: tvTitle.title,
+      repository,
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+    });
+    expect(result.status).toBe("queued");
+  }
+
+  function registerWithSync(
+    repository: InMemoryWorkflowRepository,
+    seasonNumber: number,
+    syncProgress: () => Promise<{ totalEpisodes: number; latestAiredEpisode: number; lastAiredDate?: string | null } | null>,
+  ) {
+    return registerSeasonWash({
+      tmdbId: tvTitle.tmdbId,
+      seasonNumber,
+      accountId: DEFAULT_ACCOUNT_ID,
+      connectedStorageId: "cs_test",
+      repository,
+      now: () => NOW,
+      syncProgress,
+    });
+  }
+
+  it("a stale 1/1 row is refreshed to 6/18 and registered as waiting, with the season row written back", async () => {
+    const repository = new InMemoryWorkflowRepository();
+    const stale = seasonOf(1, 1);
+    await seedTracked(repository, stale);
+    const registration = await registerWithSync(repository, 2, async () => ({
+      totalEpisodes: 18,
+      latestAiredEpisode: 6,
+      lastAiredDate: "2026-12-10",
+    }));
+    expect(registration).toEqual({ status: "queued", trackedSeasonId: stale.id, stage: "waiting" });
+    const wash = await repository.getSeasonWash(washKey(stale.id));
+    expect(wash?.stage).toBe("waiting");
+    expect(wash?.totalEpisodes).toBe(18);
+    expect(wash?.latestAiredEpisode).toBe(6);
+    const state = await repository.getTrackedSeasonState(stale.id, scope);
+    expect(state?.season.totalEpisodes).toBe(18);
+    expect(state?.season.latestAiredEpisode).toBe(6);
+    expect(state?.episodes).toHaveLength(18);
+    expect(state?.episodes.find((episode) => episode.episodeCode === "S02E06")?.airStatus).toBe("aired");
+    expect(state?.episodes.find((episode) => episode.episodeCode === "S02E07")?.airStatus).toBe("unaired");
+  });
+
+  it("applies the 1-day cooldown when registering a tracked season", async () => {
+    const repository = new InMemoryWorkflowRepository();
+    const stale = seasonOf(1, 1);
+    await seedTracked(repository, stale);
+    // Aired today → still waiting even though TMDB reports 1/1.
+    const registration = await registerWithSync(repository, 2, async () => ({
+      totalEpisodes: 1,
+      latestAiredEpisode: 1,
+      lastAiredDate: "2026-12-17",
+    }));
+    expect(registration.stage).toBe("waiting");
+
+    const repository2 = new InMemoryWorkflowRepository();
+    const aired = seasonOf(12, 12);
+    await seedTracked(repository2, aired);
+    // Aired yesterday or earlier → pending.
+    const airedRegistration = await registerWithSync(repository2, 2, async () => ({
+      totalEpisodes: 12,
+      latestAiredEpisode: 12,
+      lastAiredDate: "2026-12-16",
+    }));
+    expect(airedRegistration.stage).toBe("pending");
+  });
+
+  it("a failed sync registers a tracked season as waiting, never pending from a stale row", async () => {
+    const repository = new InMemoryWorkflowRepository();
+    const stale = seasonOf(1, 1);
+    await seedTracked(repository, stale);
+    const registration = await registerWithSync(repository, 2, async () => {
+      throw new Error("tmdb down");
+    });
+    expect(registration).toEqual({ status: "queued", trackedSeasonId: stale.id, stage: "waiting" });
+    expect((await repository.getSeasonWash(washKey(stale.id)))?.stage).toBe("waiting");
+    // The season row is left as stored.
+    expect((await repository.getTrackedSeasonState(stale.id, scope))?.season.totalEpisodes).toBe(1);
+
+    const repository2 = new InMemoryWorkflowRepository();
+    await seedTracked(repository2, stale);
+    const nullSync = await registerWithSync(repository2, 2, async () => null);
+    expect(nullSync.stage).toBe("waiting");
+  });
+});
+
 describe("enqueuePendingSeasonWash — immediate season_wash run (ADR 0005)", () => {
   it("queues a claimable season_wash run for a fully-aired season right after registration", async () => {
     const repository = new InMemoryWorkflowRepository();

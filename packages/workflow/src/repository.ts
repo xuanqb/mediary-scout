@@ -379,6 +379,17 @@ export interface WorkflowRepository extends DeadLinkStore, AgentMemoryStore, Use
    *  each under its owner's credentials. */
   listAllTrackedSeasonStates(): Promise<TrackedSeasonState[]>;
   listEpisodeStates(trackedSeasonId: string, scope?: ScopeArg): Promise<EpisodeState[]>;
+  /** Refresh a tracked season's progress (aired/total) and its episode bucket in
+   *  place, WITHOUT creating a workflow run. The wash pass writes fresh TMDB
+   *  numbers back through this while the season is held out of the ordinary
+   *  patrol, so the season row stays the single truth for 已播/总集数 (ADR 0004
+   *  进度归属). No-op when the (season, drive) is not tracked. */
+  updateTrackedSeasonProgress(input: {
+    accountId: string;
+    connectedStorageId: string | null;
+    season: TrackedSeason;
+    episodes: EpisodeState[];
+  }): Promise<void>;
   /** USAPI provider tasks. `request_id` is the idempotency key. */
   getIngestTask(taskId: string): Promise<IngestTask | null>;
   getIngestTaskByRequestId(requestId: string): Promise<IngestTask | null>;
@@ -1961,6 +1972,37 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       out.push(...(this.episodesBySeason.get(seasonScopeKey(trackedSeasonId, storage)) ?? []));
     }
     return cloneWorkflowValue(out);
+  }
+
+  async updateTrackedSeasonProgress(input: {
+    accountId: string;
+    connectedStorageId: string | null;
+    season: TrackedSeason;
+    episodes: EpisodeState[];
+  }): Promise<void> {
+    const bucketKey = seasonScopeKey(input.season.id, input.connectedStorageId);
+    // InMemory derives the tracked season row from the latest visible snapshot.
+    const latest = Array.from(this.workflowRuns.values())
+      .filter(
+        (snapshot) =>
+          isVisibleTrackedSnapshot(snapshot) &&
+          snapshot.season.id === input.season.id &&
+          (snapshot.accountId ?? DEFAULT_ACCOUNT_ID) === input.accountId &&
+          (snapshot.connectedStorageId ?? null) === (input.connectedStorageId ?? null),
+      )
+      .sort((a, b) => b.workflowRun.startedAt.localeCompare(a.workflowRun.startedAt))[0];
+    if (!latest) {
+      return;
+    }
+    const previousEpisodes = this.episodesBySeason.get(bucketKey) ?? latest.episodes;
+    latest.season = stampTrackedSeason({
+      season: input.season,
+      previousSeason: latest.season,
+      previousEpisodes,
+      episodes: input.episodes,
+      now: new Date().toISOString(),
+    });
+    this.episodesBySeason.set(bucketKey, cloneWorkflowValue(input.episodes));
   }
 
   async listNotifications(input?: {

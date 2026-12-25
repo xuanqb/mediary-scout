@@ -1378,6 +1378,38 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
     return cloneWorkflowValue(out);
   }
 
+  async updateTrackedSeasonProgress(input: {
+    accountId: string;
+    connectedStorageId: string | null;
+    season: TrackedSeason;
+    episodes: EpisodeState[];
+  }): Promise<void> {
+    const connectedStorageId = input.connectedStorageId ?? UNSCOPED_STORAGE;
+    const previousRow = this.db
+      .prepare("SELECT payload FROM tracked_seasons WHERE id = ? AND connected_storage_id = ?")
+      .get(input.season.id, connectedStorageId) as { payload: string } | undefined;
+    if (!previousRow) {
+      return;
+    }
+    const season = stampTrackedSeason({
+      season: input.season,
+      previousSeason: JSON.parse(previousRow.payload) as TrackedSeason,
+      previousEpisodes: this.selectEpisodeStates(input.season.id, connectedStorageId),
+      episodes: input.episodes,
+      now: new Date().toISOString(),
+    });
+    this.upsertTrackedSeason(season, input.accountId, connectedStorageId);
+    this.db
+      .prepare("DELETE FROM episode_states WHERE tracked_season_id = ? AND connected_storage_id = ?")
+      .run(input.season.id, connectedStorageId);
+    const insertEpisode = this.db.prepare(
+      "INSERT INTO episode_states (tracked_season_id, connected_storage_id, episode_code, payload) VALUES (?, ?, ?, ?)",
+    );
+    for (const episode of input.episodes) {
+      insertEpisode.run(input.season.id, connectedStorageId, episode.episodeCode, JSON.stringify(episode));
+    }
+  }
+
   /** All workflow_runs as {trackedSeasonId, accountId, connectedStorageId (collapsed
    *  UNSCOPED→null), startedAt, id} — the raw material the tracked-season queries dedup. */
   private scopedRunRows(): Array<{

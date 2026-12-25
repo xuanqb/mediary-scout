@@ -73,28 +73,69 @@ export interface SeasonWashStore {
   }): Promise<number>;
 }
 
+/**
+ * 全季播完 requires the latest aired episode to be at least this many days old
+ * (UTC date difference). TMDB fills a season's episode list incrementally for a
+ * show that just premiered — on premiere day it can report `1/1`, which looks
+ * exactly like a finished one-episode season. A same-day "aired == total" must
+ * not flip a wash to pending (and start searching for episodes that do not
+ * exist yet).
+ */
+export const FULLY_AIRED_COOLDOWN_DAYS = 1;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Fresh TMDB progress for one season, shared by the wash trigger and 登记. */
+export interface SeasonProgressSnapshot {
+  totalEpisodes: number;
+  latestAiredEpisode: number;
+  /** Air date (YYYY-MM-DD, UTC) of the latest aired episode; absent/null = unknown. */
+  lastAiredDate?: string | null;
+}
+
 /** 全季播完 (Fully Aired): every episode of the season has aired, TMDB-wise. */
-export function isSeasonFullyAired(input: { totalEpisodes: number; latestAiredEpisode: number }): boolean {
-  return input.totalEpisodes > 0 && input.latestAiredEpisode >= input.totalEpisodes;
+export function isSeasonFullyAired(input: {
+  totalEpisodes: number;
+  latestAiredEpisode: number;
+  /** Air date of the latest aired episode; when known, the cooldown applies. */
+  lastAiredDate?: string | null;
+  /** Today in UTC (YYYY-MM-DD). Required for the cooldown to be evaluated. */
+  today?: string;
+}): boolean {
+  if (!(input.totalEpisodes > 0 && input.latestAiredEpisode >= input.totalEpisodes)) {
+    return false;
+  }
+  const { lastAiredDate, today } = input;
+  if (lastAiredDate === undefined || lastAiredDate === null || today === undefined) {
+    // No air-date signal (unknown metadata): keep the plain aired-vs-total test.
+    return true;
+  }
+  const aired = Date.parse(`${lastAiredDate}T00:00:00Z`);
+  const day = Date.parse(`${today}T00:00:00Z`);
+  if (!Number.isFinite(aired) || !Number.isFinite(day)) {
+    return true;
+  }
+  return day - aired >= FULLY_AIRED_COOLDOWN_DAYS * DAY_MS;
 }
 
 /**
  * Episodes a wash still has to handle: the subscription range start..total,
- * excluding episodes already replaced and episodes only present in Emby (ADR 0001:
- * an Emby episode is not searched again).
+ * capped at what has actually aired (never ask the agent for unaired episodes),
+ * excluding episodes already replaced and episodes only present in Emby
+ * (ADR 0001: an Emby episode is not searched again).
  */
 export function seasonWashTargetEpisodes(input: {
-  season: Pick<TrackedSeason, "seasonNumber" | "totalEpisodes" | "startEpisode">;
+  season: Pick<TrackedSeason, "seasonNumber" | "totalEpisodes" | "latestAiredEpisode" | "startEpisode">;
   episodes: readonly EpisodeState[];
   washedEpisodes: readonly string[];
 }): string[] {
   const start = seasonStartEpisode(input.season);
+  const end = Math.min(input.season.totalEpisodes, Math.max(0, input.season.latestAiredEpisode));
   const washed = new Set(input.washedEpisodes);
   const inEmby = new Set(
     input.episodes.filter((episode) => episode.availableInEmby === true).map((episode) => episode.episodeCode),
   );
   const out: string[] = [];
-  for (let number = start; number <= input.season.totalEpisodes; number += 1) {
+  for (let number = start; number <= end; number += 1) {
     const code = episodeCode(input.season.seasonNumber, number);
     if (inEmby.has(code) || washed.has(code)) continue;
     out.push(code);

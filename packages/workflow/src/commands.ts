@@ -16,7 +16,8 @@ import {
 } from "./media-library-folder.js";
 import type { StorageExecutor } from "./ports.js";
 import type { TrackedSeasonState, WorkflowRepository } from "./repository.js";
-import { isSeasonFullyAired, type SeasonWash } from "./season-wash.js";
+import { syncSeasonAgainstMetadata } from "./season-sync.js";
+import { isSeasonFullyAired, type SeasonProgressSnapshot, type SeasonWash } from "./season-wash.js";
 import { userMessageDrive } from "./user-requests.js";
 
 export type TrackingInitializationRequestStatus = "already_running" | "already_tracked" | "queued" | "completed";
@@ -158,6 +159,13 @@ export interface SeasonWashRegistrationResult {
  * web action entrypoint and the USAPI ingest provider (ADR 0005 wait_complete).
  * An untracked season is tracked via a `reserved` season_wash anchor (no agent
  * run); an already-tracked season just gets the wash record.
+ *
+ * 全季播完 is judged on LIVE TMDB numbers, never on a possibly stale season row:
+ * `syncProgress` refreshes an already-tracked season (its fresh counts are also
+ * written back to the season row — 进度归属), `prepareTarget` already carries
+ * fresh metadata for an untracked one. A sync that fails (null/throw) registers
+ * as waiting: a premature pending searches the whole season, a late trigger only
+ * costs one patrol.
  */
 export async function registerSeasonWash(input: {
   tmdbId: number;
@@ -167,11 +175,15 @@ export async function registerSeasonWash(input: {
   repository: WorkflowRepository;
   /** Called only when the season is not tracked yet — prepared season metadata
    *  (caller may carry providerMode / providerQuality on the season). */
-  prepareTarget?: () => Promise<{ title: MediaTitle; season: TrackedSeason } | null>;
+  prepareTarget?: () => Promise<{ title: MediaTitle; season: TrackedSeason; lastAiredDate?: string | null } | null>;
+  /** Live TMDB progress for an ALREADY-tracked season. Absent = no metadata sync
+   *  configured (demo/tests): the stored season row is used as-is. */
+  syncProgress?: () => Promise<SeasonProgressSnapshot | null>;
   now?: () => string;
   createWorkflowRunId?: () => string;
 }): Promise<SeasonWashRegistrationResult> {
   const nowIso = (input.now ?? (() => new Date().toISOString()))();
+  const today = nowIso.slice(0, 10);
   const repository = input.repository;
   const accountId = input.accountId;
   const connectedStorageId = input.connectedStorageId;
@@ -200,9 +212,55 @@ export async function registerSeasonWash(input: {
     if (hasOpenMessage || pending.length > 0) {
       return { status: "blocked", trackedSeasonId: existingState.season.id, stage: null };
     }
-    const totalEpisodes = existingState.season.totalEpisodes;
-    const latestAiredEpisode = existingState.season.latestAiredEpisode;
-    const stage = isSeasonFullyAired({ totalEpisodes, latestAiredEpisode }) ? "pending" : "waiting";
+    let totalEpisodes = existingState.season.totalEpisodes;
+    let latestAiredEpisode = existingState.season.latestAiredEpisode;
+    let stage: "waiting" | "pending";
+    if (input.syncProgress) {
+      let meta: SeasonProgressSnapshot | null = null;
+      try {
+        meta = await input.syncProgress();
+      } catch {
+        meta = null;
+      }
+      if (meta) {
+        const synced = syncSeasonAgainstMetadata({
+          season: existingState.season,
+          episodes: existingState.episodes,
+          latestAiredEpisode: meta.latestAiredEpisode,
+          totalEpisodes: meta.totalEpisodes,
+        });
+        totalEpisodes = synced.season.totalEpisodes;
+        latestAiredEpisode = synced.season.latestAiredEpisode;
+        if (synced.changed) {
+          try {
+            await repository.updateTrackedSeasonProgress({
+              accountId,
+              connectedStorageId: existingState.connectedStorageId ?? connectedStorageId,
+              season: synced.season,
+              episodes: synced.episodes,
+            });
+          } catch (error) {
+            console.warn(
+              `[season-wash] could not write progress back to the season row ${existingState.season.id}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        stage = isSeasonFullyAired({
+          totalEpisodes,
+          latestAiredEpisode,
+          lastAiredDate: meta.lastAiredDate ?? null,
+          today,
+        })
+          ? "pending"
+          : "waiting";
+      } else {
+        // Metadata unreachable: register as waiting. A stale row must never be
+        // trusted into a pending wash (it would start searching immediately).
+        stage = "waiting";
+      }
+    } else {
+      stage = isSeasonFullyAired({ totalEpisodes, latestAiredEpisode }) ? "pending" : "waiting";
+    }
     await repository.createSeasonWash({
       accountId,
       drive,
@@ -225,7 +283,14 @@ export async function registerSeasonWash(input: {
   const { title, season } = target;
   const totalEpisodes = season.totalEpisodes;
   const latestAiredEpisode = season.latestAiredEpisode;
-  const stage = isSeasonFullyAired({ totalEpisodes, latestAiredEpisode }) ? "pending" : "waiting";
+  const stage = isSeasonFullyAired({
+    totalEpisodes,
+    latestAiredEpisode,
+    lastAiredDate: target.lastAiredDate ?? null,
+    today,
+  })
+    ? "pending"
+    : "waiting";
   const episodes = createEpisodeStates({
     trackedSeasonId: season.id,
     seasonNumber,

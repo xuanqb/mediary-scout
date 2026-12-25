@@ -45,7 +45,7 @@ import {
   runType3MonitoringV2AndPersist,
 } from "./runner-v2.js";
 import { syncSeasonAgainstMetadata } from "./season-sync.js";
-import { isSeasonFullyAired, type SeasonWash } from "./season-wash.js";
+import { isSeasonFullyAired, type SeasonProgressSnapshot, type SeasonWash } from "./season-wash.js";
 import { isBrandStorageAuthError } from "./storage-auth-error.js";
 import { userMessageDrive, type UserMessageScope } from "./user-requests.js";
 import { queueSeasonWashRun } from "./commands.js";
@@ -262,7 +262,7 @@ export async function resolveWorkerDeps(
 export type SeasonMetadataSync = (input: {
   tmdbId: number;
   seasonNumber: number;
-}) => Promise<{ latestAiredEpisode: number; totalEpisodes: number } | null>;
+}) => Promise<SeasonProgressSnapshot | null>;
 
 /**
  * §7: per-account worker context. After a run is claimed, the worker resolves the
@@ -888,20 +888,57 @@ export async function runScheduledType3Monitoring(input: {
     console.log(`[patrol] drive ${drive} is frozen (login expired): skipped ${count} item(s) until it is re-bound`);
   }
 
-  // 洗版 pass: refresh TMDB progress for every washing season; flip to pending once
-  // the whole season has aired, then queue its season_wash run (one at a time — an
-  // active run of the title makes the reservation skip this sweep).
+  // 洗版 pass: refresh TMDB progress for every washing season; keep the stage on
+  // the invariant `pending ⇔ 全季播完` (ADR 0004) — flip waiting→pending once the
+  // whole season has aired (and the cooldown elapsed), and flip pending→waiting
+  // back when TMDB grew the season (or the cooldown has not elapsed); then queue
+  // the season_wash run while pending (one at a time — an active run of the title
+  // makes the reservation skip this sweep). A failed sync leaves the stage alone.
+  // The fresh numbers are written back to the season row (进度归属): the ordinary
+  // patrol skips a washing season, so without this its row stays frozen at
+  // registration time and every display would read stale counts.
   for (const { wash, state } of washTargets) {
     if (await onFrozenDrive(wash.accountId, state.connectedStorageId)) continue;
     try {
       let total = wash.totalEpisodes;
       let latest = wash.latestAiredEpisode;
+      let lastAiredDate: string | null = null;
+      // Without a metadata source (demo/tests) the stored counts are all we have;
+      // with one, only a returned snapshot counts as fresh.
+      let fresh = input.syncSeasonMetadata === undefined;
+      let currentState = state;
       if (input.syncSeasonMetadata) {
         try {
           const meta = await input.syncSeasonMetadata({ tmdbId: state.title.tmdbId, seasonNumber: wash.seasonNumber });
           if (meta) {
-            total = Math.max(total, meta.totalEpisodes);
-            latest = Math.min(total, Math.max(latest, meta.latestAiredEpisode));
+            fresh = true;
+            lastAiredDate = meta.lastAiredDate ?? null;
+            // Same merge rules as the ordinary sync (total only advances, latest
+            // follows fresh metadata down to the obtained floor) so the wash row,
+            // the stage and the season row all agree.
+            const synced = syncSeasonAgainstMetadata({
+              season: state.season,
+              episodes: state.episodes,
+              latestAiredEpisode: meta.latestAiredEpisode,
+              totalEpisodes: meta.totalEpisodes,
+            });
+            total = Math.max(total, synced.season.totalEpisodes);
+            latest = Math.min(total, synced.season.latestAiredEpisode);
+            if (synced.changed) {
+              try {
+                await input.repository.updateTrackedSeasonProgress({
+                  accountId: wash.accountId,
+                  connectedStorageId: state.connectedStorageId,
+                  season: synced.season,
+                  episodes: synced.episodes,
+                });
+                currentState = { ...state, season: synced.season, episodes: synced.episodes };
+              } catch (error) {
+                console.warn(
+                  `[season-wash] could not write progress back to the season row ${wash.trackedSeasonId}: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              }
+            }
           }
         } catch (error) {
           console.warn(
@@ -909,10 +946,27 @@ export async function runScheduledType3Monitoring(input: {
           );
         }
       }
-      const becamePending =
-        wash.stage === "waiting" && isSeasonFullyAired({ totalEpisodes: total, latestAiredEpisode: latest });
+      const fullyAired = isSeasonFullyAired({
+        totalEpisodes: total,
+        latestAiredEpisode: latest,
+        lastAiredDate,
+        today: now().slice(0, 10),
+      });
+      let stage = wash.stage;
+      let triggeredAt = wash.triggeredAt;
+      if (fresh) {
+        if (fullyAired) {
+          if (wash.stage === "waiting") {
+            stage = "pending";
+            triggeredAt = now();
+          }
+        } else if (wash.stage === "pending") {
+          stage = "waiting";
+          triggeredAt = null;
+        }
+      }
       let current = wash;
-      if (total !== wash.totalEpisodes || latest !== wash.latestAiredEpisode || becamePending) {
+      if (total !== wash.totalEpisodes || latest !== wash.latestAiredEpisode || stage !== wash.stage) {
         current =
           (await input.repository.updateSeasonWash({
             accountId: wash.accountId,
@@ -921,14 +975,14 @@ export async function runScheduledType3Monitoring(input: {
             patch: {
               totalEpisodes: total,
               latestAiredEpisode: latest,
-              ...(becamePending ? { stage: "pending" as const, triggeredAt: now() } : {}),
+              ...(stage !== wash.stage ? { stage, triggeredAt } : {}),
             },
           })) ?? wash;
       }
       if (current.stage !== "pending") continue;
       await queueSeasonWashRun({
         wash: current,
-        state,
+        state: currentState,
         repository: input.repository,
         now,
         ...(input.createWorkflowRunId ? { createWorkflowRunId: input.createWorkflowRunId } : {}),

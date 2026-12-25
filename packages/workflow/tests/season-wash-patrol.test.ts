@@ -46,7 +46,7 @@ function fixture(totalEpisodes: number, latestAiredEpisode: number) {
   return { title, season, episodes };
 }
 
-async function seed(repo: InMemoryWorkflowRepository, input: ReturnType<typeof fixture>) {
+async function seed(repo: InMemoryWorkflowRepository, input: ReturnType<typeof fixture>, stage: "waiting" | "pending" = "waiting") {
   await repo.saveWorkflowRunSnapshot({
     accountId: "acct_default",
     connectedStorageId: "cs_1",
@@ -75,12 +75,15 @@ async function seed(repo: InMemoryWorkflowRepository, input: ReturnType<typeof f
     seasonNumber: 1,
     totalEpisodes: input.season.totalEpisodes,
     latestAiredEpisode: input.season.latestAiredEpisode,
-    stage: "waiting",
+    stage,
     now: NOW,
   });
 }
 
-function deps(repo: InMemoryWorkflowRepository, sync: { totalEpisodes: number; latestAiredEpisode: number }) {
+function deps(
+  repo: InMemoryWorkflowRepository,
+  sync: { totalEpisodes: number; latestAiredEpisode: number; lastAiredDate?: string | null } | null,
+) {
   return {
     repository: repo,
     resourceProvider: new FakeResourceProvider({ keywordResults: {} }),
@@ -131,5 +134,103 @@ describe("patrol — season wash", () => {
     expect(wash?.stage).toBe("waiting");
     expect(wash?.triggeredAt).toBeNull();
     expect(await repo.listActiveWorkflowRuns({ accountId: "acct_default", connectedStorageId: "cs_1" })).toEqual([]);
+  });
+
+  it("the 1-day cooldown keeps a premiere-day full sync waiting until the day after", async () => {
+    const repo = new InMemoryWorkflowRepository();
+    const f = fixture(1, 1);
+    await seed(repo, f);
+    // TMDB reports 1/1 on premiere day — must not flip to pending (nor search).
+    await runScheduledType3Monitoring(deps(repo, { totalEpisodes: 1, latestAiredEpisode: 1, lastAiredDate: "2026-12-17" }));
+    let wash = await repo.getSeasonWash({ accountId: "acct_default", drive: "cs_1", trackedSeasonId: f.season.id });
+    expect(wash?.stage).toBe("waiting");
+    expect(wash?.triggeredAt).toBeNull();
+    expect(await repo.listActiveWorkflowRuns({ accountId: "acct_default", connectedStorageId: "cs_1" })).toEqual([]);
+
+    // Next day the same air date has aged one day → pending + queued.
+    await runScheduledType3Monitoring({
+      ...deps(repo, { totalEpisodes: 1, latestAiredEpisode: 1, lastAiredDate: "2026-12-17" }),
+      now: () => "2026-12-18T08:00:00.000Z",
+    });
+    wash = await repo.getSeasonWash({ accountId: "acct_default", drive: "cs_1", trackedSeasonId: f.season.id });
+    expect(wash?.stage).toBe("pending");
+    expect(wash?.triggeredAt).toBe("2026-12-18T08:00:00.000Z");
+    const active = await repo.listActiveWorkflowRuns({ accountId: "acct_default", connectedStorageId: "cs_1" });
+    expect(active.map((run) => run.workflowRun.kind)).toEqual(["season_wash"]);
+  });
+
+  it("writes fresh TMDB progress back to the season row and its episode bucket", async () => {
+    const repo = new InMemoryWorkflowRepository();
+    const f = fixture(2, 1);
+    await seed(repo, f);
+    await runScheduledType3Monitoring(deps(repo, { totalEpisodes: 4, latestAiredEpisode: 2, lastAiredDate: "2026-12-10" }));
+    const scope = { accountId: "acct_default", connectedStorageId: "cs_1" };
+    const wash = await repo.getSeasonWash({ accountId: "acct_default", drive: "cs_1", trackedSeasonId: f.season.id });
+    expect(wash?.stage).toBe("waiting");
+    expect(wash?.totalEpisodes).toBe(4);
+    expect(wash?.latestAiredEpisode).toBe(2);
+    const state = await repo.getTrackedSeasonState(f.season.id, scope);
+    expect(state?.season.totalEpisodes).toBe(4);
+    expect(state?.season.latestAiredEpisode).toBe(2);
+    expect(state?.episodes.map((episode) => episode.episodeCode)).toEqual([
+      "S01E01",
+      "S01E02",
+      "S01E03",
+      "S01E04",
+    ]);
+    // S01E01 stays obtained; the newly listed episodes are unaired gaps, not obtained.
+    expect(state?.episodes.find((episode) => episode.episodeCode === "S01E01")?.obtained).toBe(true);
+    expect(state?.episodes.find((episode) => episode.episodeCode === "S01E03")?.obtained).toBe(false);
+  });
+
+  it("flips a pending wash back to waiting when TMDB grows the season", async () => {
+    const repo = new InMemoryWorkflowRepository();
+    const f = fixture(2, 2);
+    await seed(repo, f, "pending");
+    await runScheduledType3Monitoring(deps(repo, { totalEpisodes: 4, latestAiredEpisode: 2, lastAiredDate: "2026-12-10" }));
+    const wash = await repo.getSeasonWash({ accountId: "acct_default", drive: "cs_1", trackedSeasonId: f.season.id });
+    expect(wash?.stage).toBe("waiting");
+    expect(wash?.triggeredAt).toBeNull();
+    expect(wash?.totalEpisodes).toBe(4);
+    expect(wash?.latestAiredEpisode).toBe(2);
+    expect(await repo.listActiveWorkflowRuns({ accountId: "acct_default", connectedStorageId: "cs_1" })).toEqual([]);
+    const state = await repo.getTrackedSeasonState(f.season.id, {
+      accountId: "acct_default",
+      connectedStorageId: "cs_1",
+    });
+    expect(state?.season.totalEpisodes).toBe(4);
+    expect(state?.season.latestAiredEpisode).toBe(2);
+  });
+
+  it("a failed or unreachable sync leaves the stage and the season row alone", async () => {
+    const repo = new InMemoryWorkflowRepository();
+    const f = fixture(2, 2);
+    await seed(repo, f, "pending");
+    const scope = { accountId: "acct_default", connectedStorageId: "cs_1" };
+    await runScheduledType3Monitoring(deps(repo, null));
+    let wash = await repo.getSeasonWash({ accountId: "acct_default", drive: "cs_1", trackedSeasonId: f.season.id });
+    expect(wash?.stage).toBe("pending");
+    expect(wash?.triggeredAt).toBe(NOW);
+    // Pending still queues its wash run; the season row keeps its stored numbers.
+    expect(
+      (await repo.listActiveWorkflowRuns(scope)).map((run) => run.workflowRun.kind),
+    ).toEqual(["season_wash"]);
+    expect((await repo.getTrackedSeasonState(f.season.id, scope))?.season.totalEpisodes).toBe(2);
+
+    // A throwing sync behaves the same for a waiting season: stays waiting, no run.
+    const repo2 = new InMemoryWorkflowRepository();
+    const g = fixture(4, 2);
+    await seed(repo2, g);
+    await runScheduledType3Monitoring({
+      ...deps(repo2, null),
+      syncSeasonMetadata: async () => {
+        throw new Error("tmdb down");
+      },
+    });
+    wash = await repo2.getSeasonWash({ accountId: "acct_default", drive: "cs_1", trackedSeasonId: g.season.id });
+    expect(wash?.stage).toBe("waiting");
+    expect(wash?.triggeredAt).toBeNull();
+    expect(await repo2.listActiveWorkflowRuns(scope)).toEqual([]);
+    expect((await repo2.getTrackedSeasonState(g.season.id, scope))?.season.latestAiredEpisode).toBe(2);
   });
 });
