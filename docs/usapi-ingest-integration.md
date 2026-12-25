@@ -253,6 +253,7 @@ GET http://192.168.123.148:3000/api/v1/ingest/tasks/{task_id}
 - provider 模式保留巡影原有的媒体分类：动画剧集进 `Anime`，综艺进 `Variety`，其余剧集进 `TV`，不强制全部进 TV。
 - USAPI watcher 监听父目录 `/最近接收/Mediary Scout`，覆盖 `Movies` / `TV` / `Variety` / `Anime` 四个分类目录（已确认）。
 - TV 暂存：`staging-<workflowRunId>`，任务结束后清理。
+- 接盘时机：USAPI watcher 只忽略 `staging-*` 临时目录；文件一落入 `Season NN` 等交付目录就会被立即识别并搬到影视库。巡影不能假设文件在复核时仍留在季目录——洗版/换源的落地证据以 `moveToSeason` 的读回为准（`landedInTarget`）。
 - 电影没有独立 `staging-`：文件可能先出现在包装子目录，拍平后移到第一层；USAPI 跳过包装层。
 - 只移动完整文件，不出现 `.part` / `.tmp`。
 - 字幕、nfo、海报等可以任意顺序到达；USAPI 自己匹配和移动。

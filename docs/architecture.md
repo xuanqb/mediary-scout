@@ -34,6 +34,7 @@ flowchart LR
 | 持久化（Postgres / SQLite / InMemory） | `repository.ts`（端口 + InMemory 实现）、`sqlite.ts`、`postgres.ts`（建表 DDL 在各自 `ensureSchema`） | 每加一个 Store 方法要同步三端，并把行为写进 `packages/workflow/tests/repository-contract.ts`——同一份契约在 InMemory、SQLite、真实 Postgres（CI）上跑；不写进去，Postgres SQL 就没有自动验证。每加一种领域状态（如 `season_washes`）也要检查 `untrackTitle` 的清理 |
 | 季/集状态与「全季播完」「已完结」判定 | `domain.ts` 的 `seasonFullyCovered`（覆盖 = `obtained ∪ availableInEmby`，见 [ADR 0006](adr/0006-completion-by-coverage.md)） | 四处共用同一规则：`acquisition-v2/workflow-v2-bridge.ts`（唯一写 `season.status`）、`notification-report.ts`、`apps/web/lib/title-hub.ts`、`search-view.ts`；Emby 查询失败时 `worker.ts` 的 `embyEpisodesForRun` 保留已存 `availableInEmby` 标记 |
 | 详情页 / 媒体库展示与操作 | `apps/web/app/show/[tmdbId]/page.tsx`、`apps/web/lib/title-hub.ts`（聚合季/集/洗版/待换/留言状态） | Server action 在 `apps/web/app/actions.ts`，入队走 `apps/web/lib/workflow-runtime.ts`（如 `queueSeasonWash` / `cancelSeasonWash`）；留言组件 `apps/web/components/user-message-thread.tsx`；洗版季的已播/总集数统一走 `title-aggregate.ts` 的 `reconcileWashProgress`（媒体库卡片、详情页、搜索摘要共用），「追更中」用 `seasonStillAiring` 只判未播集 |
+| 跨服务交付（USAPI 接盘） | `docs/usapi-ingest-integration.md`（交付目录、staging、验收约定） | USAPI 在相邻仓库 `../universal-service-api`，115 watcher 在 `app/services/p115.py`：只忽略路径含 `staging-` 的临时目录，文件一落入 `Season NN` 等交付目录就立刻识别并搬到 `/115/影视/...`。所以巡影不能假设落入季目录的文件在复核时还在——洗版/换源的落地证据以 `moveToSeason` 的读回为准（`acquisition-v2/sandbox.ts` 的 `landedInTarget`） |
 
 ## 验证命令（与 CI 一致）
 
