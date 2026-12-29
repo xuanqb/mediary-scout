@@ -190,7 +190,7 @@ export interface TgtoResourceProviderOptions {
   sources?: readonly string[];
   /** 只保留 unlock_points ≤ 该值的条目。默认 0 = 只收已解锁/免费资源，绝不自动扣分。 */
   maxPoints?: number;
-  /** 与 PanSou/Haisou 同义；Tgto 只能转 115，因此不含 115 时整源跳过。 */
+  /** 与 PanSou 同义；Tgto 只能转 115，因此不含 115 时整源跳过。 */
   allowedTypes?: readonly ResourceType[];
   now?: () => string;
 }

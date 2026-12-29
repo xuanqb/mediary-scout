@@ -22,7 +22,7 @@ export interface SimResourceCandidate {
   drive?: string;
   /** Short agent-facing Chinese brand/channel label (e.g. "夸克", "115", "磁力"). */
   driveLabel?: string;
-  /** Known resource size in bytes when the upstream search source provides it (e.g. Haisou/Prowlarr). */
+  /** Known resource size in bytes when the upstream search source provides it (e.g. Prowlarr). */
   sizeBytes?: number;
   /** PanSou post date (YYYY-MM-DD) when the provider actually has one. A share
    *  posted before the missing episode aired almost certainly does not contain it. */

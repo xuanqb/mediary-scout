@@ -102,7 +102,7 @@ export class CompositeResourceProvider implements ResourceProvider, ResourceCand
 }
 
 /** Keep a member's own pre-dedupe count and provider-internal filter breakdown;
- *  synthesize the bare stat for members that do not report one (PanSou/海搜). */
+ *  synthesize the bare stat for members that do not report one (PanSou). */
 function memberSourceStat(
   name: string,
   status: SourceStatus,

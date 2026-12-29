@@ -402,8 +402,7 @@ describe("PanSouResourceProvider request timeout", () => {
   }, 10_000);
 });
 
-// The candidate classifier is shared with the haisou provider, so a gap here is a
-// gap on both paths. Each brand must be validated by its OWN executor parser:
+// Each brand must be validated by its OWN executor parser:
 // trusting the declared platform alone lets an arbitrary URL become a candidate
 // that then fails (or worse, gets trusted) at transfer time.
 describe("normalizeResourceType — URL shape beats the declared platform", () => {

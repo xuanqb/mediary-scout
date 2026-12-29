@@ -462,7 +462,7 @@ function sourceLabel(name: string): string {
     case "pansou":
       return "PanSou";
     case "haisou":
-      return "海搜";
+      return "海搜"; // historical runs
     case "tgto":
       return "TgtoDrive";
     case "prowlarr":

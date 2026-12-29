@@ -75,8 +75,8 @@ export const STORAGE_BRANDS: StorageBrand[] = [
 ];
 
 /**
- * Map a brand's (or multiple brands') resource-provider kinds to the PanSou /
- * Haisou link types its acquisitions may transfer. A 夸克 drive can only save
+ * Map a brand's (or multiple brands') resource-provider kinds to the PanSou
+ * link types its acquisitions may transfer. A 夸克 drive can only save
  * 夸克 share links; 115 takes its OWN share links plus magnets.
  *
  * In unified multi-drive mode, callers pass the UNION of `resourceProviderKinds`

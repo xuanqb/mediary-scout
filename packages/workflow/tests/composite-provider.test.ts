@@ -98,7 +98,7 @@ describe("CompositeResourceProvider", () => {
       providers: [
         { name: "pansou", provider: fakeProvider("pansou", [{ url: "115://a" }, { url: "115://b" }]) },
         { name: "tgto", provider: tgto },
-        { name: "haisou", provider: fakeProvider("haisou", [], true) },
+        { name: "prowlarr", provider: fakeProvider("prowlarr", [], true) },
       ],
     });
     const snap = await composite.search({ keyword: "x" });
@@ -111,7 +111,7 @@ describe("CompositeResourceProvider", () => {
         filtered: [{ reason: "points_unknown", count: 3 }],
         error: "1 个上游源报错：re0 timeout",
       },
-      { name: "haisou", status: "unreachable", candidates: 0, error: "haisou down" },
+      { name: "prowlarr", status: "unreachable", candidates: 0, error: "prowlarr down" },
     ]);
   });
 

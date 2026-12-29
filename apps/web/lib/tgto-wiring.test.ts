@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Same mounting-rule guard as haisou: a configured source that silently never
+// Mounting-rule guard: a configured source that silently never
 // loads is the failure mode this pins. Tgto is 115-only, so a quark-only drive
 // must not mount it.
 const ORIGINAL_ADAPTER = process.env.MEDIA_TRACK_WORKFLOW_ADAPTER;

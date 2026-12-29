@@ -14,7 +14,6 @@ import {
   createBootstrapPan115CookieStorageExecutor,
   CompositeResourceProvider,
   ProwlarrResourceProvider,
-  HaisouResourceProvider,
   TgtoClient,
   TgtoResourceProvider,
   TGTO_DEFAULT_MAX_POINTS,
@@ -1838,24 +1837,6 @@ export async function getProwlarrConfig(
   };
 }
 
-export const HAISOU_API_KEY_SETTING_KEY = "haisou_api_key";
-
-/** 海搜 (haisou) 的官方 API key —— idatariver 项目 b9d1，站方页脚「开放接口」
- *  指向的就是它。每日前 100 次免费，之后阶梯计费，所以它只做补充源。
- *
- *  为什么不走 haisou.cc 自己的 /api/v2：那条路要用户的登录 cookie
- *  (`hs_web_session`)，匿名配额耗尽后连续 429，而且站方页面明写不要用脚本
- *  调用。官方 API 只要一个 apikey，是站方给出的程序化入口。 */
-export async function getHaisouApiKey(
-  repository: { getSetting(key: string): Promise<string | null> },
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
-  const dbValue = (await repository.getSetting(HAISOU_API_KEY_SETTING_KEY))?.trim();
-  if (dbValue) return dbValue;
-  const envValue = env["HAISOU_API_KEY"]?.trim();
-  return envValue ? envValue : undefined;
-}
-
 export const TGTO_BASE_URL_SETTING_KEY = "tgto_base_url";
 export const TGTO_API_TOKEN_SETTING_KEY = "tgto_api_token";
 export const TGTO_MAX_POINTS_SETTING_KEY = "tgto_max_points";
@@ -2789,16 +2770,6 @@ export async function getWorkerResourceProvider(
           provider: new ProwlarrResourceProvider({ baseURL: prowlarr.baseURL, apiKey: prowlarr.apiKey }),
         });
       }
-    }
-    // 海搜：站方官方 API（idatariver b9d1），配了 key 才启用。它排在 PanSou 之后
-    // 只是数组顺序，没有优先级含义 —— Composite 是并集去重。每日前 100 次免费，
-    // 按实际巡检量（一天一个时间点、活跃季个位数）绰绰有余。
-    const haisouApiKey = await getHaisouApiKey(settings);
-    if (haisouApiKey) {
-      providers.push({
-        name: "haisou",
-        provider: new HaisouResourceProvider({ apiKey: haisouApiKey, allowedTypes }),
-      });
     }
     // TgtoDrive：自建实例聚合 re0（115 转存分享）/ 观影（磁力）/ SeedHub（磁力）。
     // 只有 115 目标可用；分享链在搜索时没有链接，转存那一刻才调 copy-link 换链
