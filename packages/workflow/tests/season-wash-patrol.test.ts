@@ -233,4 +233,54 @@ describe("patrol — season wash", () => {
     expect(await repo2.listActiveWorkflowRuns(scope)).toEqual([]);
     expect((await repo2.getTrackedSeasonState(g.season.id, scope))?.season.latestAiredEpisode).toBe(2);
   });
+
+  it("blocks ordinary patrol on another drive holding the same washing season", async () => {
+    const repo = new InMemoryWorkflowRepository();
+    const f = fixture(4, 2);
+    // Wash is registered on cs_1 (still waiting for full season air).
+    await seed(repo, f, "waiting");
+    // Cross-drive fallback also created a tracked row for the SAME season on cs_2
+    // with aired missing episodes — ordinary patrol must skip cs_2 too.
+    const cs2Episodes = createEpisodeStates({
+      trackedSeasonId: f.season.id,
+      seasonNumber: 1,
+      totalEpisodes: 4,
+      latestAiredEpisode: 2,
+    }).map((ep) => ({ ...ep, obtained: ep.episodeCode === "S01E01" }));
+    await repo.saveWorkflowRunSnapshot({
+      accountId: "acct_default",
+      connectedStorageId: "cs_2",
+      title: f.title,
+      season: f.season,
+      workflowRun: {
+        id: "seed_cs2",
+        kind: "type2_init",
+        status: "succeeded",
+        trackedSeasonId: f.season.id,
+        startedAt: NOW,
+        finishedAt: NOW,
+        auditEvents: [],
+      },
+      episodes: cs2Episodes,
+      resourceSnapshots: [],
+      decisions: [],
+      transferAttempts: [],
+      notifications: [],
+    });
+
+    const searched: string[] = [];
+    const baseProvider = new FakeResourceProvider({ keywordResults: {} });
+    const outcomes = await runScheduledType3Monitoring({
+      ...deps(repo, { totalEpisodes: 4, latestAiredEpisode: 2, lastAiredDate: "2026-12-10" }),
+      resourceProvider: {
+        search: async (input) => {
+          searched.push(input.keyword);
+          return baseProvider.search(input);
+        },
+      },
+    });
+    expect(outcomes).toEqual([]);
+    expect(searched).toEqual([]);
+    expect(await repo.listActiveWorkflowRuns({ accountId: "acct_default", connectedStorageId: "cs_2" })).toEqual([]);
+  });
 });

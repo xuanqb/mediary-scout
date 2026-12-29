@@ -18,9 +18,24 @@ type RunKind = ActivityActiveRun["kind"];
 import { activeRunLabel } from "../lib/activity-season-label";
 import { isDemoModeClient } from "../lib/demo-mode";
 import { demoCompletedItems, demoInProgressActivityItems } from "../lib/demo-session";
+import { relativeDayLabel } from "../lib/relative-day";
 import { useDemoAcquisitions, useDemoInProgress } from "../lib/use-demo-session";
 
 const POLL_MS = 2600;
+const CHINA_TIME = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+/** 「今天 12:23」「昨天 12:22」「12月27日 12:27」— keeps multi-day history rows distinguishable. */
+export function formatCompletedAt(iso: string, nowIso: string): string {
+  const day = relativeDayLabel(iso, nowIso);
+  if (!day) return "";
+  if (day.startsWith("今天 ")) return day;
+  return `${day} ${CHINA_TIME.format(new Date(iso))}`;
+}
 
 export function ActivityFeed() {
   // This component lives in the page's STATIC shell (see app/activity/page.tsx):
@@ -296,6 +311,8 @@ function CompletedRow({
   const ok =
     item.status === "complete" || item.status === "acquired" || item.status === "airing" || item.status === "replaced";
   const failed = item.status === "failed";
+  const isDemoItem = item.workflowRunId.startsWith("demo-");
+  const when = isDemoItem ? "" : formatCompletedAt(item.createdAt, new Date().toISOString());
   return (
     <div className="act-row act-row-done">
       {poster(item.posterPath, item.title, ok ? "success" : "warn")}
@@ -307,8 +324,9 @@ function CompletedRow({
           {completedPillLabel(item.status)}
         </span>
         {item.sizeText ? <span className="act-sub">{item.sizeText}</span> : null}
+        {when ? <span className="act-sub">{when}</span> : null}
         {failed ? <RetryButton runId={item.workflowRunId} title={item.title} /> : null}
-        {item.workflowRunId.startsWith("demo-") ? null : (
+        {isDemoItem ? null : (
           <Link className="act-trace" href={traceHref(item.workflowRunId, storageId)}>
             查看过程
           </Link>

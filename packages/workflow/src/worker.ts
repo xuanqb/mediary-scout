@@ -774,7 +774,9 @@ export async function runScheduledType3Monitoring(input: {
   // 洗版 registrations (ADR 0004): a washing season stays out of the ordinary patrol,
   // is synced against TMDB for progress, and once fully aired queues a season_wash run
   // (per-episode progress limits each run to the episodes not yet replaced).
-  const stateKeyOf = (accountId: string, drive: string, trackedSeasonId: string) => `${accountId}::${drive}::${trackedSeasonId}`;
+  // Keyed per season (without drive) so a cross-drive row created when a wash falls
+  // back to another drive cannot slip past the exclusion into ordinary patrol.
+  const seasonKeyOf = (accountId: string, trackedSeasonId: string) => `${accountId}::${trackedSeasonId}`;
   const washTargets: Array<{ wash: SeasonWash; state: (typeof trackedStates)[number] }> = [];
   const washKeys = new Set<string>();
   for (const wash of await input.repository.listSeasonWashes()) {
@@ -802,7 +804,7 @@ export async function runScheduledType3Monitoring(input: {
       continue;
     }
     washTargets.push({ wash, state });
-    washKeys.add(stateKeyOf(wash.accountId, wash.drive, wash.trackedSeasonId));
+    washKeys.add(seasonKeyOf(wash.accountId, wash.trackedSeasonId));
   }
 
   // Works with a user message or an unfinished replacement run as ONE replace_request
@@ -871,7 +873,7 @@ export async function runScheduledType3Monitoring(input: {
   for (const s of trackedStates) {
     const key = workKey({ accountId: s.accountId, drive: userMessageDrive(s.connectedStorageId), titleKey: s.title.id });
     if (requestKeys.has(key) || busyKeys.has(key)) continue;
-    if (washKeys.has(stateKeyOf(s.accountId, userMessageDrive(s.connectedStorageId), s.season.id))) continue;
+    if (washKeys.has(seasonKeyOf(s.accountId, s.season.id))) continue;
     if (await onFrozenDrive(s.accountId, s.connectedStorageId)) continue;
     // One patrol per season across the account's drives, on a row the patrol will act
     // on (patrolTrackedState skips a completed or empty TV row), then on the drive that
